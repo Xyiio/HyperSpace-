@@ -1,0 +1,26 @@
+{
+  "name": "hyperspace-contracts",
+  "version": "1.0.0",
+  "description": "HYPERSPACE token (HyperEVM ERC-20)",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "deploy:testnet:dry": "cross-env DRY_RUN=1 hardhat run scripts/deploy.js --network hyperevmTestnet",
+    "deploy:testnet": "hardhat run scripts/deploy.js --network hyperevmTestnet"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@openzeppelin/contracts": "5.4.0"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-chai-matchers": "^2.1.2",
+    "@nomicfoundation/hardhat-ethers": "^3.1.4",
+    "chai": "^4.5.0",
+    "cross-env": "^10.1.0",
+    "dotenv": "^18.0.10",
+    "ethers": "^6.17.0",
+    "hardhat": "2.28",
+    "solc": "0.8.28"
+  },
+  "private": true
+}
