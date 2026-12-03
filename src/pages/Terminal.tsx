@@ -5,7 +5,9 @@ import { BookLadder } from '../components/BookLadder';
 import { TradeTape } from '../components/TradeTape';
 import { OrderTicket, type HotkeySettings, type StagedLevels } from '../components/OrderTicket';
 import { AccountPanel } from '../components/AccountPanel';
-import { ChartTools, useIndicators, usePersistent } from '../components/ChartTools';
+import { DrawingRail, IndicatorsMenu, StyleMenu, useIndicators, usePersistent } from '../components/ChartTools';
+import { Icon, type IconName } from '../components/Icons';
+import { Popover } from '../components/Popover';
 import { Watchlist } from '../components/Watchlist';
 import { MiniChart } from '../components/MiniChart';
 import { DEFAULT_STYLE, type ChartStyle } from '../hl/chartStyle';
@@ -40,6 +42,18 @@ const defaultBigTrade = (m: Market) => {
 };
 
 type Layout = 1 | 2 | 4;
+interface Panels {
+  watchlist: boolean;
+  book: boolean;
+  ticket: boolean;
+  account: boolean;
+}
+const PANEL_BUTTONS: { key: keyof Panels; icon: IconName; label: string }[] = [
+  { key: 'watchlist', icon: 'list', label: 'Watchlist' },
+  { key: 'book', icon: 'book', label: 'Order book and trades' },
+  { key: 'ticket', icon: 'ticket', label: 'Order ticket' },
+  { key: 'account', icon: 'positions', label: 'Positions and orders' },
+];
 interface MiniCfg {
   coin: string;
   interval: Interval;
@@ -84,7 +98,9 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
   const [predict, setPredict] = usePersistent('hs.prediction', false);
   const [pred, setPred] = useState<Prediction | null>(null);
   const [wlSide, setWlSide] = usePersistent<'left' | 'right'>('hs.watchlistSide', 'left');
-  const [wlOpen, setWlOpen] = usePersistent('hs.watchlistOpen', true);
+  const [panels, setPanels] = usePersistent<Panels>('hs.panels', { watchlist: false, book: true, ticket: true, account: true });
+  const wlOpen = panels.watchlist;
+  const togglePanel = (k: keyof Panels) => setPanels((p) => ({ ...p, [k]: !p[k] }));
   const [hotkeys, setHotkeys] = usePersistent<HotkeySettings>('hs.hotkeys', { enabled: false, usd: 100 });
   const [layout, setLayout] = usePersistent<Layout>('hs.layout', 1);
   const [minis, setMinis] = usePersistent<MiniCfg[]>('hs.miniCharts', [
@@ -253,7 +269,7 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
   };
 
   const watchlist = (
-    <Watchlist markets={markets} current={market.name} onMarket={(c) => go(c)} side={wlSide} onSide={setWlSide} onClose={() => setWlOpen(false)} />
+    <Watchlist markets={markets} current={market.name} onMarket={(c) => go(c)} side={wlSide} onSide={setWlSide} onClose={() => setPanels((p) => ({ ...p, watchlist: false }))} />
   );
 
   const twapsHere = (account?.twaps ?? []).filter((t) => t.coin === market.name);
@@ -283,134 +299,53 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
       </>
     ) : null;
 
+  const layersOn = [heatmap && !ratio, volProfile, predict && !ratio, liqMap && !ratio].filter(Boolean).length;
+  const statusBits = [
+    fillsMsg ? <span key="fills">{fillsMsg}</span> : null,
+    ratio ? (
+      <span key="ratio">
+        {market.name} ÷ {ratio}: open and close are exact, highs and lows are estimated · trading uses the {market.name} chart
+      </span>
+    ) : null,
+    predict && pred && !ratio ? (
+      <span key="pred" className="pred-read" title="Score blends trend (EMA 9 vs 21), RSI stretch and resting bid vs ask size near the price. An experiment, not financial advice.">
+        Next candle: <span className={pred.c >= pred.o ? 'up' : 'down'}>{pred.c >= pred.o ? 'up' : 'down'}</span>, est. close {pred.c.toPrecision(6)} · confidence{' '}
+        {Math.round(Math.min(1, Math.abs(pred.score)) * 100)}%
+        {pred.hitRate !== null && (
+          <span className="muted">
+            {' '}
+            · direction right {Math.round(pred.hitRate * 100)}% of the last {pred.tested} bars
+          </span>
+        )}
+      </span>
+    ) : null,
+    liqStats ? (
+      <span key="liq">
+        Liq map: {liqStats.positions} positions from {liqStats.scanned} of {liqStats.wallets} wallets ·{' '}
+        <span className="down">longs {fmtCompact(liqStats.longs)}</span> · <span className="up">shorts {fmtCompact(liqStats.shorts)}</span>
+        {liqStats.below && (
+          <>
+            {' '}· biggest long cluster{' '}
+            <button className="link" onClick={() => setPrice(liqStats.below!.px)}>
+              {liqStats.below.px} ({liqStats.below.pct.toFixed(1)}%, {fmtCompact(liqStats.below.usd)})
+            </button>
+          </>
+        )}
+        {liqStats.above && (
+          <>
+            {' '}· biggest short cluster{' '}
+            <button className="link" onClick={() => setPrice(liqStats.above!.px)}>
+              {liqStats.above.px} (+{liqStats.above.pct.toFixed(1)}%, {fmtCompact(liqStats.above.usd)})
+            </button>
+          </>
+        )}
+      </span>
+    ) : null,
+  ].filter(Boolean);
+
   return (
     <div className="terminal">
       <MarketBar markets={markets} market={market} onMarket={(c) => go(c)} interval={interval} onInterval={setTf} ratio={ratio} onRatio={(v) => go(market.name, overlay, v)} />
-      <div className="toolbar">
-        <label className="check">
-          <input type="checkbox" checked={heatmap} onChange={(e) => setHeatmap(e.target.checked)} disabled={!!ratio} /> Book heatmap
-        </label>
-        <label className="check" title="Traded volume at each price over the loaded candles, split into buying and selling">
-          <input type="checkbox" checked={volProfile} onChange={(e) => setVolProfile(e.target.checked)} /> Volume profile
-        </label>
-        <label className="check" title="Experimental: a ghost candle from trend, RSI and live order-book imbalance. Not advice.">
-          <input type="checkbox" checked={predict} onChange={(e) => setPredict(e.target.checked)} disabled={!!ratio} /> Next-candle prediction (experiment)
-        </label>
-        <label className="check" title="Estimated from wallets seen trading this market since you opened it">
-          <input type="checkbox" checked={liqMap} onChange={(e) => setLiqMap(e.target.checked)} disabled={!!ratio} /> Liquidation map
-        </label>
-        <label>
-          Book grouping
-          <select value={String(nSigFigs)} onChange={(e) => setNSigFigs(e.target.value === 'null' ? null : Number(e.target.value))}>
-            {GROUPINGS.map((g) => (
-              <option key={g.label} value={String(g.value)}>
-                {g.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Large trade ≥ $
-          <input className="num" inputMode="numeric" value={bigTrade} onChange={(e) => setBigTrade(Number(e.target.value) || 0)} />
-        </label>
-        <form
-          className="overlay-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const x = wallet.trim();
-            go(market.name, isAddress(x) ? x.toLowerCase() : null);
-          }}
-        >
-          <input placeholder="Overlay a wallet's fills: 0x…" value={wallet} onChange={(e) => setWallet(e.target.value)} />
-          <button type="submit">Overlay</button>
-          {overlay && (
-            <button type="button" className="link" onClick={() => onRoute(`#/wallet/${overlay}`)}>
-              View PnL
-            </button>
-          )}
-        </form>
-        <span className="layout-pick" title="Charts in view">
-          {([1, 2, 4] as Layout[]).map((n) => (
-            <button key={n} className={layout === n ? 'on' : ''} onClick={() => setLayout(n)}>
-              {n === 1 ? '▢' : n === 2 ? '▢▢' : '▦'}
-            </button>
-          ))}
-          {layout > 1 && (
-            <>
-              <button className="link small" onClick={saveLayout}>
-                Save layout
-              </button>
-              {saved.length > 0 && (
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const l = saved[Number(e.target.value)];
-                    if (l) {
-                      setLayout(l.layout);
-                      setMinis(l.minis);
-                    }
-                  }}
-                >
-                  <option value="">Saved layouts…</option>
-                  {saved.map((l, i) => (
-                    <option key={l.name} value={i}>
-                      {l.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </>
-          )}
-        </span>
-        <button onClick={() => setShareOpen(true)} title="Share this chart as an image and a link">
-          Share chart
-        </button>
-        {price !== null && !ratio && (
-          <button onClick={() => alertAt(price)} title="Alert when price reaches the staged price">
-            🔔 Alert at {Number(price.toPrecision(6))}
-          </button>
-        )}
-        {!wlOpen && (
-          <button className="link" onClick={() => setWlOpen(true)}>
-            Show watchlist
-          </button>
-        )}
-        {fillsMsg && <span className="muted">{fillsMsg}</span>}
-        {predict && pred && !ratio && (
-          <span className="small pred-read" title="Score blends trend (EMA 9 vs 21), RSI stretch and resting bid vs ask size near the price. An experiment, not financial advice.">
-            Next candle: <span className={pred.c >= pred.o ? 'up' : 'down'}>{pred.c >= pred.o ? 'up' : 'down'}</span>, est. close {pred.c.toPrecision(6)} · confidence{' '}
-            {Math.round(Math.min(1, Math.abs(pred.score)) * 100)}%
-            {pred.hitRate !== null && (
-              <span className="muted">
-                {' '}
-                · direction right {Math.round(pred.hitRate * 100)}% of the last {pred.tested} bars
-              </span>
-            )}
-          </span>
-        )}
-        {liqStats && (
-          <span className="muted small">
-            Liq map: {liqStats.positions} positions from {liqStats.scanned} of {liqStats.wallets} wallets ·{' '}
-            <span className="down">longs {fmtCompact(liqStats.longs)}</span> · <span className="up">shorts {fmtCompact(liqStats.shorts)}</span>
-            {liqStats.below && (
-              <>
-                {' '}· biggest long cluster{' '}
-                <button className="link" onClick={() => setPrice(liqStats.below!.px)}>
-                  {liqStats.below.px} ({liqStats.below.pct.toFixed(1)}%, {fmtCompact(liqStats.below.usd)})
-                </button>
-              </>
-            )}
-            {liqStats.above && (
-              <>
-                {' '}· biggest short cluster{' '}
-                <button className="link" onClick={() => setPrice(liqStats.above!.px)}>
-                  {liqStats.above.px} (+{liqStats.above.pct.toFixed(1)}%, {fmtCompact(liqStats.above.usd)})
-                </button>
-              </>
-            )}
-          </span>
-        )}
-      </div>
       {(flash || pendingMove) && (
         <div className="flash">
           {pendingMove ? (
@@ -435,20 +370,153 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
           )}
         </div>
       )}
-      <div className={`workspace${wlOpen ? ` wl-${wlSide}` : ''}`}>
-        {wlOpen && wlSide === 'left' && watchlist}
+      <div className="workspace">
+        <DrawingRail tool={tool} onTool={setTool} onClearDrawings={() => setClearDrawings((n) => n + 1)} drawColor={drawColor} onDrawColor={setDrawColor} />
+        {wlOpen && wlSide === 'left' && <div className="dock dock-wl">{watchlist}</div>}
         <div className="main-col">
-          <ChartTools
-            indicators={indicators}
-            onIndicators={setIndicators}
-            tool={tool}
-            onTool={setTool}
-            onClearDrawings={() => setClearDrawings((n) => n + 1)}
-            drawColor={drawColor}
-            onDrawColor={setDrawColor}
-            chartStyle={chartStyle}
-            onChartStyle={setChartStyle}
-          />
+          <div className="chart-head">
+            <IndicatorsMenu indicators={indicators} onIndicators={setIndicators} />
+            <StyleMenu style={chartStyle} onChange={setChartStyle} />
+            <Popover
+              title="Order-flow layers"
+              active={layersOn > 0}
+              label={
+                <>
+                  <Icon name="layers" /> <span className="tb-text">Layers</span>
+                  {layersOn > 0 && <span className="count">{layersOn}</span>}
+                </>
+              }
+            >
+              <div className="menu-body layers">
+                <label className="opt">
+                  <input type="checkbox" checked={heatmap} onChange={(e) => setHeatmap(e.target.checked)} disabled={!!ratio} />
+                  <span>
+                    Book heatmap
+                    <small>
+                      <span className="sw bid" /> resting bids <span className="sw ask" /> resting asks, brighter = more size
+                    </small>
+                  </span>
+                </label>
+                <label className="opt">
+                  <input type="checkbox" checked={volProfile} onChange={(e) => setVolProfile(e.target.checked)} />
+                  <span>
+                    Volume profile<small>Traded volume at each price, split into buying and selling</small>
+                  </span>
+                </label>
+                <label className="opt">
+                  <input type="checkbox" checked={liqMap} onChange={(e) => setLiqMap(e.target.checked)} disabled={!!ratio} />
+                  <span>
+                    Liquidation map<small>Estimated from wallets seen trading this market since you opened it</small>
+                  </span>
+                </label>
+                <label className="opt">
+                  <input type="checkbox" checked={predict} onChange={(e) => setPredict(e.target.checked)} disabled={!!ratio} />
+                  <span>
+                    Next-candle prediction<small>Experimental ghost candle from trend, RSI and book imbalance. Not advice.</small>
+                  </span>
+                </label>
+                <div className="menu-sep" />
+                <label className="opt-row">
+                  <span>Trade bubbles from</span>
+                  <span className="input-pre">
+                    $<input className="num" inputMode="numeric" value={bigTrade} onChange={(e) => setBigTrade(Number(e.target.value) || 0)} />
+                  </span>
+                </label>
+                <p className="menu-note">Yellow ring = liquidation. Click the chart to stage an order; drag order, TP and SL lines to move them.</p>
+              </div>
+            </Popover>
+            <Popover
+              title="Overlay a wallet's fills"
+              active={!!overlay}
+              label={
+                <>
+                  <Icon name="wallet" /> <span className="tb-text">{overlay ? shortAddr(overlay) : 'Wallet'}</span>
+                </>
+              }
+            >
+              {(close) => (
+                <form
+                  className="menu-body overlay-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const x = wallet.trim();
+                    go(market.name, isAddress(x) ? x.toLowerCase() : null);
+                    close();
+                  }}
+                >
+                  <div className="menu-label">Show a wallet's fills on the chart</div>
+                  <input autoFocus placeholder="0x…" value={wallet} onChange={(e) => setWallet(e.target.value)} />
+                  <div className="row-btns">
+                    <button type="submit" className="primary">
+                      Overlay
+                    </button>
+                    {overlay && (
+                      <>
+                        <button type="button" onClick={() => onRoute(`#/wallet/${overlay}`)}>
+                          View PnL
+                        </button>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            setWallet('');
+                            go(market.name, null);
+                            close();
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </form>
+              )}
+            </Popover>
+            <span className="head-sep" />
+            <span className="seg-icons" title="Charts in view">
+              {([1, 2, 4] as Layout[]).map((n) => (
+                <button key={n} className={`tb${layout === n ? ' on' : ''}`} onClick={() => setLayout(n)} title={`${n} chart${n > 1 ? 's' : ''}`} aria-label={`${n} chart${n > 1 ? 's' : ''}`}>
+                  <Icon name={n === 1 ? 'grid1' : n === 2 ? 'grid2' : 'grid4'} />
+                </button>
+              ))}
+            </span>
+            {layout > 1 && (
+              <>
+                <button className="tb" onClick={saveLayout}>
+                  Save layout
+                </button>
+                {saved.length > 0 && (
+                  <select
+                    className="tb-select"
+                    value=""
+                    onChange={(e) => {
+                      const l = saved[Number(e.target.value)];
+                      if (l) {
+                        setLayout(l.layout);
+                        setMinis(l.minis);
+                      }
+                    }}
+                  >
+                    <option value="">Saved layouts…</option>
+                    {saved.map((l, i) => (
+                      <option key={l.name} value={i}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+            <span className="head-fill" />
+            {price !== null && !ratio && (
+              <button className="tb" onClick={() => alertAt(price)} title="Alert when price reaches the staged price">
+                <Icon name="bell" /> <span className="tb-text">Alert at {Number(price.toPrecision(6))}</span>
+              </button>
+            )}
+            <button className="tb" onClick={() => setShareOpen(true)} title="Share this chart as an image and a link">
+              <Icon name="share" /> <span className="tb-text">Share</span>
+            </button>
+          </div>
           <div className={`chart-grid n${layout}`}>
             <ChartPanel
               market={market}
@@ -492,28 +560,48 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
                 />
               ))}
           </div>
-          <p className="legend">
-            {ratio ? (
-              <>
-                {market.name} ÷ {ratio}: each bar's open and close are exact, highs and lows are estimated · trading uses the {market.name} chart
-              </>
-            ) : (
-              <>
-                <span className="sw bid" /> resting bids <span className="sw ask" /> resting asks, brighter = more size · bubbles = trades ≥ ${bigTrade.toLocaleString()}
-                {' '}(yellow ring = liquidation) · click the chart to stage an order · drag order, TP and SL lines to move them
-              </>
-            )}
-          </p>
-          <AccountPanel market={market} markets={markets} account={account} onMarket={(c) => go(c, null, null)} />
+          {statusBits.length > 0 && <div className="chart-status-bar">{statusBits}</div>}
+          {panels.account && (
+            <div className="account-dock">
+              <AccountPanel market={market} markets={markets} account={account} onMarket={(c) => go(c, null, null)} />
+            </div>
+          )}
         </div>
-        <div className="side-col">
-          <BookLadder market={market} nSigFigs={nSigFigs} onPricePick={setPrice} />
-        </div>
-        <div className="side-col ticket-col">
-          <OrderTicket market={market} price={price} onPrice={setPrice} account={account} onStaged={setStaged} hotkeys={hotkeys} onHotkeys={setHotkeys} />
-          <TradeTape market={market} bigTradeUsd={bigTrade} onWallet={(a) => onRoute(`#/wallet/${a}`)} />
-        </div>
-        {wlOpen && wlSide === 'right' && watchlist}
+        {panels.book && (
+          <div className="dock dock-book">
+            <div className="dock-head">
+              <span>Order book</span>
+              <select className="tb-select" value={String(nSigFigs)} onChange={(e) => setNSigFigs(e.target.value === 'null' ? null : Number(e.target.value))} title="Book grouping">
+                {GROUPINGS.map((g) => (
+                  <option key={g.label} value={String(g.value)}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="dock-scroll book-scroll">
+              <BookLadder market={market} nSigFigs={nSigFigs} onPricePick={setPrice} />
+            </div>
+            <div className="dock-scroll tape-scroll">
+              <TradeTape market={market} bigTradeUsd={bigTrade} onWallet={(a) => onRoute(`#/wallet/${a}`)} />
+            </div>
+          </div>
+        )}
+        {panels.ticket && (
+          <div className="dock dock-ticket">
+            <div className="dock-scroll">
+              <OrderTicket market={market} price={price} onPrice={setPrice} account={account} onStaged={setStaged} hotkeys={hotkeys} onHotkeys={setHotkeys} />
+            </div>
+          </div>
+        )}
+        {wlOpen && wlSide === 'right' && <div className="dock dock-wl">{watchlist}</div>}
+        <nav className="strip" aria-label="Panels">
+          {PANEL_BUTTONS.map((b) => (
+            <button key={b.key} className={`rail-btn${panels[b.key] ? ' on' : ''}`} onClick={() => togglePanel(b.key)} title={`${panels[b.key] ? 'Hide' : 'Show'} ${b.label.toLowerCase()}`} aria-label={b.label} aria-pressed={panels[b.key]}>
+              <Icon name={b.icon} />
+            </button>
+          ))}
+        </nav>
       </div>
       {shareOpen && (
         <ShareChart

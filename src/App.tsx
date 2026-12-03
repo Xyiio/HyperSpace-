@@ -103,7 +103,7 @@ export default function App() {
 
   return (
     <WalletProvider markets={markets ?? []}>
-    <div className="app">
+    <div className={`app${route.page === 'trade' && markets ? ' app-fixed' : ''}`}>
       <header className="top">
         <a className="brand" href="#/trade/BTC" aria-label="HyperSpace home">
           <Logo />
