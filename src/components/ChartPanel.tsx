@@ -185,6 +185,27 @@ export function ChartPanel({
   // The selected drawing (for the colour / delete bar) and the open text editor.
   const [sel, setSel] = useState<Drawing | null>(null);
   const [textEdit, setTextEdit] = useState<{ id: string; x: number; y: number; value: string; isNew: boolean } | null>(null);
+  // OHLC legend: the hovered bar, or the latest one.
+  const hoverTRef = useRef<number | null>(null);
+  const legendSetRef = useRef<((v: LegendBar | null) => void) | null>(null);
+  const legendUpdate = useRef(() => {
+    const ks = candlesRef.current;
+    if (!legendSetRef.current) return;
+    if (!ks.length) return legendSetRef.current(null);
+    let i = ks.length - 1;
+    const t = hoverTRef.current;
+    if (t !== null) {
+      let lo = 0;
+      let hi = ks.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (ks[mid].t <= t) lo = mid;
+        else hi = mid - 1;
+      }
+      i = lo;
+    }
+    legendSetRef.current({ c: ks[i], prev: i > 0 ? ks[i - 1].c : null, live: t === null });
+  });
   const onApiRef = useRef(onApi);
   onApiRef.current = onApi;
   const uiRef = useRef({ setSel, setTextEdit });
@@ -487,6 +508,13 @@ export function ChartPanel({
       if (d?.kind === 'text') openText(d, false);
     });
     chart.subscribeCrosshairMove((p) => {
+      const ht = p.point && p.time !== undefined ? (p.time as number) * 1000 : null;
+      if (ht !== hoverTRef.current) {
+        hoverTRef.current = ht;
+        legendUpdate.current();
+      }
+    });
+    chart.subscribeCrosshairMove((p) => {
       if (!draw.draft || draw.draft.kind === 'pen' || !p.point) return;
       const pt = toPoint(p.point.x, p.point.y);
       if (pt) {
@@ -585,6 +613,7 @@ export function ChartPanel({
       if (drawRef.current) drawRef.current.candles = candlesRef.current;
       recalcRef.current();
       chartRef.current?.timeScale().scrollToRealTime();
+      legendUpdate.current();
       setStatus('');
     };
     const onLive = (c: RawCandle) => {
@@ -596,6 +625,7 @@ export function ChartPanel({
       const ks = candlesRef.current;
       if (ks.length && ks[ks.length - 1].t === c.t) ks[ks.length - 1] = toCandle(c);
       else if (!ks.length || c.t > ks[ks.length - 1].t) ks.push(toCandle(c));
+      if (hoverTRef.current === null) legendUpdate.current();
       scheduleRecalc();
     };
     if (ratioWith) {
@@ -1203,6 +1233,17 @@ export function ChartPanel({
   return (
     <div className="chart-wrap">
       <div ref={hostRef} className="chart-host" />
+      <OhlcLegend
+        title={ratioWith ? `${market.name} / ${ratioWith}` : market.name}
+        interval={interval}
+        dec={ratioWith ? 6 : priceDecimals(Number(market.ctx.markPx), market.szDecimals)}
+        up={chartStyle.up}
+        down={chartStyle.down}
+        register={(f) => {
+          legendSetRef.current = f;
+          if (f) legendUpdate.current();
+        }}
+      />
       {status && <div className="chart-status">{status}</div>}
       {overlay && !status && <div className="chart-overlay">{overlay}</div>}
       {scriptError && !status && <div className="chart-status error-text">{scriptError}</div>}
@@ -1284,4 +1325,49 @@ function updateAlt(alt: AltSeries | null, bar: ReturnType<typeof toBar>) {
   if (!alt) return;
   if (alt.seriesType() === 'Bar') (alt as ISeriesApi<'Bar'>).update(bar);
   else (alt as ISeriesApi<'Line'>).update({ time: bar.time, value: bar.close });
+}
+
+interface LegendBar {
+  c: Candle;
+  prev: number | null;
+  live: boolean;
+}
+
+const fmtVol = (v: number) => (v >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(2)}K` : v.toFixed(2));
+
+/** Top-left readout of the hovered (or latest) bar, updated without re-rendering the chart. */
+function OhlcLegend({ title, interval, dec, up, down, register }: { title: string; interval: string; dec: number; up: string; down: string; register: (f: ((v: LegendBar | null) => void) | null) => void }) {
+  const [bar, setBar] = useState<LegendBar | null>(null);
+  const regRef = useRef(register);
+  regRef.current = register;
+  useEffect(() => {
+    regRef.current(setBar);
+    return () => regRef.current(null);
+  }, []);
+  const c = bar?.c;
+  const base = c ? (bar.prev ?? c.o) : 0;
+  const chg = c ? c.c - base : 0;
+  const col = chg >= 0 ? up : down;
+  const f = (x: number) => x.toFixed(dec);
+  return (
+    <div className="ohlc">
+      <span className="ohlc-title">
+        {title} <span className="muted">· {interval} · Hyperliquid</span>
+      </span>
+      {c && (
+        <span className="ohlc-vals" style={{ color: col }}>
+          <span><i>O</i>{f(c.o)}</span>
+          <span><i>H</i>{f(c.h)}</span>
+          <span><i>L</i>{f(c.l)}</span>
+          <span><i>C</i>{f(c.c)}</span>
+          <span>
+            {chg >= 0 ? '+' : ''}
+            {f(chg)} ({chg >= 0 ? '+' : ''}
+            {base ? ((chg / base) * 100).toFixed(2) : '0.00'}%)
+          </span>
+          <span><i>Vol</i>{fmtVol(c.v)}</span>
+        </span>
+      )}
+    </div>
+  );
 }

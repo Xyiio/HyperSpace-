@@ -64,8 +64,8 @@ export function Watchlist({
   markets: Market[];
   current: string;
   onMarket: (coin: string) => void;
-  side: 'left' | 'right';
-  onSide: (s: 'left' | 'right') => void;
+  side?: 'left' | 'right';
+  onSide?: (s: 'left' | 'right') => void;
   onClose: () => void;
 }) {
   const [sections, setSections] = usePersistent<Section[]>('hs.watchlist', DEFAULT_SECTIONS);
@@ -159,9 +159,11 @@ export function Watchlist({
       <div className="wl-head">
         <strong>Watchlist</strong>
         <span className="wl-actions">
-          <button className="link small" onClick={() => onSide(side === 'left' ? 'right' : 'left')} title="Move the watchlist to the other side">
-            {side === 'left' ? 'Move right ⇥' : '⇤ Move left'}
-          </button>
+          {side && onSide && (
+            <button className="link small" onClick={() => onSide(side === 'left' ? 'right' : 'left')} title="Move the watchlist to the other side">
+              {side === 'left' ? 'Move right ⇥' : '⇤ Move left'}
+            </button>
+          )}
           <button className="link small" onClick={onClose} title="Hide the watchlist">
             ✕
           </button>
