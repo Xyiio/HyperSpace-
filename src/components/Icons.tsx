@@ -75,6 +75,8 @@ const P: Record<string, ReactNode> = {
   ),
   chevron: <path d="M6 8l4 4 4-4" />,
   close: <path d="M5 5l10 10M15 5L5 15" />,
+  undo: <path d="M7 5L3.5 8.5 7 12M4 8.5h8a4.5 4.5 0 010 9H9" />,
+  redo: <path d="M13 5l3.5 3.5L13 12M16 8.5H8a4.5 4.5 0 000 9h3" />,
 };
 
 export type IconName = keyof typeof P;

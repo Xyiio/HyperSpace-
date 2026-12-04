@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { INTERVALS, type Interval, type Market, type Trade } from '../hl/api';
+import { IntervalPicker } from './Timeframes';
+import { type Interval, type Market, type Trade } from '../hl/api';
 import { hlSocket, type SocketStatus } from '../hl/ws';
 import { fmtCompact, priceDecimals } from '../hl/stats';
 import { premium, spotByBase, spotFor, type SpotQuote } from '../hl/spot';
@@ -138,13 +139,7 @@ export function MarketBar({ markets, market, onMarket, interval, onInterval, rat
             </datalist>
           </form>
         ))}
-      <div className="intervals">
-        {INTERVALS.map((i) => (
-          <button key={i} className={i === interval ? 'on' : ''} onClick={() => onInterval(i)}>
-            {i}
-          </button>
-        ))}
-      </div>
+      <IntervalPicker interval={interval} onInterval={onInterval} />
       <span className={`dot ${status}`} title={`Live feed: ${status}`} />
     </div>
   );

@@ -547,3 +547,23 @@ input[type='checkbox'] { flex: none; width: auto; min-width: 0; }
   .pop-panel { position: fixed; left: 8px !important; right: 8px; top: auto; }
   .menu-body, .layers, .pop .overlay-form { width: auto; min-width: 0; }
 }
+
+/* Timeframe menu */
+.intervals .tf-more .tb { padding: 3px 4px; border-color: transparent; }
+.tf-menu { min-width: 190px; max-height: 70vh; overflow: auto; }
+.tf-row { display: flex; align-items: center; border-radius: 6px; }
+.tf-row:hover { background: #121a23; }
+.tf-row.on .tf-pick { color: var(--accent); }
+.tf-pick { flex: 1; text-align: left; background: none; border: none; padding: 5px 8px; color: var(--text); }
+.tf-star { background: none; border: none; padding: 4px 8px; color: var(--muted); font-size: 14px; }
+.tf-star.on { color: #f5c542; }
+.tf-select { font-size: 11px; padding: 1px 4px; }
+
+/* Price axis buttons (%, log, auto), on the time axis row next to the price axis */
+.axis-btns { position: absolute; bottom: 0; z-index: 6; display: flex; align-items: center; gap: 2px; padding-left: 14px; }
+.axis-btns button { padding: 0 6px; height: 20px; font: 11px var(--mono); background: none; border: 1px solid transparent; color: var(--muted); border-radius: 4px; }
+.axis-btns button:hover { color: var(--text); background: #121a23; }
+.axis-btns button.on { color: var(--accent); }
+
+/* Undo / redo on the drawing rail */
+.rail-btn:disabled { opacity: 0.35; cursor: default; }

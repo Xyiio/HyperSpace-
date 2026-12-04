@@ -85,17 +85,48 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<Market[]> {
 
 // ---------- Candles ----------
 
-export const INTERVALS = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
+/** Every candle interval Hyperliquid serves. */
+export const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '8h', '12h', '1d', '3d', '1w', '1M'] as const;
 export type Interval = (typeof INTERVALS)[number];
 
+/** The intervals shown as buttons until the user picks their own favourites. */
+export const DEFAULT_FAV_INTERVALS: Interval[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** Bar length. 1M is approximate (30 days); it is only used for spacing and request windows. */
 export const INTERVAL_MS: Record<Interval, number> = {
-  '1m': 60_000,
-  '5m': 300_000,
-  '15m': 900_000,
-  '1h': 3_600_000,
-  '4h': 14_400_000,
-  '1d': 86_400_000,
+  '1m': MIN,
+  '3m': 3 * MIN,
+  '5m': 5 * MIN,
+  '15m': 15 * MIN,
+  '30m': 30 * MIN,
+  '1h': HOUR,
+  '2h': 2 * HOUR,
+  '4h': 4 * HOUR,
+  '8h': 8 * HOUR,
+  '12h': 12 * HOUR,
+  '1d': DAY,
+  '3d': 3 * DAY,
+  '1w': 7 * DAY,
+  '1M': 30 * DAY,
 };
+
+/** Interval groups for the timeframe menu. */
+export const INTERVAL_GROUPS: { label: string; list: Interval[] }[] = [
+  { label: 'Minutes', list: ['1m', '3m', '5m', '15m', '30m'] },
+  { label: 'Hours', list: ['1h', '2h', '4h', '8h', '12h'] },
+  { label: 'Days', list: ['1d', '3d', '1w', '1M'] },
+];
+
+/** Long name for a menu, e.g. "4 hours". */
+export function intervalName(i: Interval): string {
+  if (i === '1M') return '1 month';
+  const n = parseInt(i, 10);
+  const unit = { m: 'minute', h: 'hour', d: 'day', w: 'week' }[i.slice(-1)]!;
+  return `${n} ${unit}${n > 1 ? 's' : ''}`;
+}
 
 export interface RawCandle {
   t: number; // open time, ms
