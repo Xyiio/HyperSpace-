@@ -4,6 +4,7 @@ import {
   BarSeries,
   CandlestickSeries,
   LineSeries,
+  PriceScaleMode,
   ColorType,
   CrosshairMode,
   HistogramSeries,
@@ -28,6 +29,7 @@ import { DRAWING_INFO, DRAW_COLORS, DrawingsPrimitive, loadDrawings, saveDrawing
 import { isLight, withAlpha, type ChartStyle } from '../hl/chartStyle';
 import { run as runScript } from '../script/hyperscript';
 import { GhostCandlePrimitive, bookImbalance, predictNext, type Prediction } from '../hl/predict';
+import type { History } from '../hl/history';
 import { VolumeProfilePrimitive, loadBookHistory, saveBookHistory, thinSnapshots, volumeProfile } from '../hl/profile';
 
 const SNAPSHOT_EVERY_MS = 1000;
@@ -79,7 +81,14 @@ interface Props {
   volProfile: boolean;
   prediction: boolean;
   onPrediction: (p: Prediction | null) => void;
+  /** Where drawing changes are recorded for undo. Charts without one (mini charts) don't record. */
+  history?: History;
+  /** Price axis: linear, logarithmic, or percent change from the first visible bar. */
+  scaleMode?: ScaleMode;
+  onScaleMode?: (m: ScaleMode) => void;
 }
+
+export type ScaleMode = 'linear' | 'log' | 'percent';
 
 const toBar = (c: RawCandle) => ({
   time: Math.floor(c.t / 1000) as UTCTimestamp,
@@ -126,6 +135,9 @@ export function ChartPanel({
   volProfile,
   prediction,
   onPrediction,
+  history,
+  scaleMode = 'linear',
+  onScaleMode,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -210,6 +222,32 @@ export function ChartPanel({
   onApiRef.current = onApi;
   const uiRef = useRef({ setSel, setTextEdit });
   uiRef.current = { setSel, setTextEdit };
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  // Record a drawing change for undo: `before` is the list as it was before the change.
+  const recordRef = useRef((_label: string, _before: Drawing[], _tag?: string) => {});
+  recordRef.current = (label, before, tag) => {
+    const h = historyRef.current;
+    const draw = drawRef.current;
+    if (!h || !draw || sharedRef.current) return;
+    const key = coinRef.current;
+    const after = structuredClone(draw.drawings);
+    const apply = (list: Drawing[]) => {
+      const d = drawRef.current;
+      if (d && coinRef.current === key && !sharedRef.current) {
+        d.drawings = structuredClone(list);
+        d.draft = null;
+        d.selected = null;
+        d.update();
+        uiRef.current.setSel(null);
+        uiRef.current.setTextEdit(null);
+      }
+      // Saved even when another market is showing, so undo still reaches the right chart.
+      saveDrawings(key, list);
+    };
+    h.push({ label, tag, undo: () => apply(before), redo: () => apply(after) });
+  };
+  const record = (label: string, before: Drawing[], tag?: string) => recordRef.current(label, before, tag);
 
   // Create the chart once.
   useEffect(() => {
@@ -420,11 +458,12 @@ export function ChartPanel({
         return;
       }
       if (drag) {
-        const moved = drag.moved;
+        const { moved, id, orig } = drag;
         drag = null;
         e.stopPropagation();
         if (moved) {
           persist();
+          record(`move ${DRAWING_INFO[orig.kind].label.toLowerCase()}`, structuredClone(draw.drawings.map((x) => (x.id === id ? orig : x))));
           placedAt = performance.now();
           select(draw.selected);
         }
@@ -438,8 +477,10 @@ export function ChartPanel({
         const d = draw.draft;
         draw.draft = null;
         if (d?.kind === 'pen' && (d.pts?.length ?? 0) > 1) {
+          const before = structuredClone(draw.drawings);
           draw.drawings.push(d);
           persist();
+          record('pen stroke', before);
           placedAt = performance.now();
           // The pen stays active for more strokes; Esc or the button turns it off.
         }
@@ -458,16 +499,23 @@ export function ChartPanel({
         const d: Drawing = { id: crypto.randomUUID(), kind, a: pt, b: pt, color: colorFor(kind) };
         if (DRAWING_INFO[kind].place === 'one') {
           if (kind === 'text') d.text = '';
+          const before = structuredClone(draw.drawings);
           draw.drawings.push(d);
+          // A new text box is recorded when its text is committed.
           if (kind === 'text') openText(d, true);
-          else persist();
+          else {
+            persist();
+            record(DRAWING_INFO[kind].label.toLowerCase(), before);
+          }
           toolDoneRef.current();
         } else draw.draft = d;
       } else {
         draw.draft.b = pt;
+        const before = structuredClone(draw.drawings);
         draw.drawings.push(draw.draft);
-        draw.draft = null;
         persist();
+        record(DRAWING_INFO[draw.draft.kind].label.toLowerCase(), before);
+        draw.draft = null;
         toolDoneRef.current();
       }
       draw.update();
@@ -526,8 +574,10 @@ export function ChartPanel({
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && draw.selected && !sharedRef.current) {
+        const before = structuredClone(draw.drawings);
         draw.drawings = draw.drawings.filter((d) => d.id !== draw.selected);
         persist();
+        record('delete drawing', before);
         select(null);
       } else if (e.key === 'Escape') {
         draw.draft = null;
@@ -1018,12 +1068,35 @@ export function ChartPanel({
   useEffect(() => {
     const draw = drawRef.current;
     if (!draw || clearDrawings === 0) return;
+    const before = structuredClone(draw.drawings);
     draw.drawings = [];
+    if (before.length) record('remove all drawings', before);
     draw.draft = null;
     draw.selected = null;
     if (!sharedRef.current) saveDrawings(chartKey, []);
     draw.update();
   }, [clearDrawings]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Price axis mode.
+  useEffect(() => {
+    chartRef.current
+      ?.priceScale('right')
+      .applyOptions({ mode: scaleMode === 'log' ? PriceScaleMode.Logarithmic : scaleMode === 'percent' ? PriceScaleMode.Percentage : PriceScaleMode.Normal });
+  }, [scaleMode]);
+
+  // Where the axis buttons sit (beside the price axis, on the time axis row), and whether the
+  // price axis still fits itself to the data. Checked twice a second; cheap and avoids extra hooks.
+  const [axis, setAxis] = useState({ ps: 60, ts: 28, auto: true });
+  useEffect(() => {
+    if (!onScaleMode) return;
+    const t = window.setInterval(() => {
+      const c = chartRef.current;
+      if (!c || disposedRef.current) return;
+      const next = { ps: c.priceScale('right').width(), ts: c.timeScale().height(), auto: c.priceScale('right').options().autoScale };
+      setAxis((a) => (a.ps === next.ps && a.ts === next.ts && a.auto === next.auto ? a : next));
+    }, 500);
+    return () => window.clearInterval(t);
+  }, [onScaleMode]);
 
   // Switching or leaving a tool cancels a half-placed drawing.
   useEffect(() => {
@@ -1184,17 +1257,21 @@ export function ChartPanel({
     if (!draw || !sel) return;
     const d = draw.drawings.find((x) => x.id === sel.id);
     if (!d) return;
+    const before = structuredClone(draw.drawings);
     fn(d);
     if (!sharedDrawings) saveDrawings(chartKey, draw.drawings);
+    record('colour change', before, `color:${d.id}`);
     draw.update();
     setSel({ ...d });
   };
   const deleteSelected = () => {
     const draw = drawRef.current;
     if (!draw || !sel) return;
+    const before = structuredClone(draw.drawings);
     draw.drawings = draw.drawings.filter((x) => x.id !== sel.id);
     draw.selected = null;
     if (!sharedDrawings) saveDrawings(chartKey, draw.drawings);
+    record('delete drawing', before);
     draw.update();
     setSel(null);
   };
@@ -1206,11 +1283,18 @@ export function ChartPanel({
     const d = draw.drawings.find((x) => x.id === te.id);
     if (!d) return;
     const text = te.value.trim();
+    // A new box wasn't on the chart before; an edited one had its old text.
+    const before = te.isNew ? structuredClone(draw.drawings.filter((x) => x.id !== te.id)) : structuredClone(draw.drawings);
+    const oldText = d.text;
     if ((cancel && te.isNew) || !text) {
       if (cancel && !te.isNew) return;
       draw.drawings = draw.drawings.filter((x) => x.id !== te.id);
     } else if (!cancel) d.text = text;
     if (!sharedDrawings) saveDrawings(chartKey, draw.drawings);
+    if (!te.isNew || draw.drawings.some((x) => x.id === te.id)) {
+      if (te.isNew) record('text', before);
+      else if (d.text !== oldText || !draw.drawings.includes(d)) record(draw.drawings.includes(d) ? 'edit text' : 'delete text', before);
+    }
     draw.update();
   };
 
@@ -1244,6 +1328,30 @@ export function ChartPanel({
           if (f) legendUpdate.current();
         }}
       />
+      {onScaleMode && (
+        <div className="axis-btns" style={{ right: axis.ps + 4, height: axis.ts, background: `linear-gradient(90deg, ${withAlpha(chartStyle.bg, 0)}, ${chartStyle.bg} 12px)` }} onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            className={scaleMode === 'percent' ? 'on' : ''}
+            onClick={() => onScaleMode(scaleMode === 'percent' ? 'linear' : 'percent')}
+            title="Percent scale: change from the first bar in view (Alt+P)"
+          >
+            %
+          </button>
+          <button className={scaleMode === 'log' ? 'on' : ''} onClick={() => onScaleMode(scaleMode === 'log' ? 'linear' : 'log')} title="Log scale (Alt+L)">
+            log
+          </button>
+          <button
+            className={axis.auto ? 'on' : ''}
+            onClick={() => {
+              chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+              setAxis((a) => ({ ...a, auto: true }));
+            }}
+            title="Auto-fit the price axis to the bars in view (turns off when you drag the axis)"
+          >
+            auto
+          </button>
+        </div>
+      )}
       {status && <div className="chart-status">{status}</div>}
       {overlay && !status && <div className="chart-overlay">{overlay}</div>}
       {scriptError && !status && <div className="chart-status error-text">{scriptError}</div>}

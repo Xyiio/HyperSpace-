@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { fetchFills, isAddress, type Fill, type Interval, type Market } from '../hl/api';
-import { ChartPanel, type ChartApi, type ChartLine } from '../components/ChartPanel';
+import { fetchFills, INTERVALS, isAddress, type Fill, type Interval, type Market } from '../hl/api';
+import { History, undoKey, useHistory } from '../hl/history';
+import { ChartPanel, type ChartApi, type ChartLine, type ScaleMode } from '../components/ChartPanel';
 import { BookLadder } from '../components/BookLadder';
 import { TradeTape } from '../components/TradeTape';
 import { OrderTicket, type HotkeySettings, type StagedLevels } from '../components/OrderTicket';
@@ -79,7 +80,9 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
   const ratio = vsMarket && vsMarket.name !== market.name ? vsMarket.name : null;
   const w = useWallet();
   const account = useAccount(market.dex);
-  const [interval, setTf] = useState<Interval>('1m');
+  const [savedTf, setTf] = usePersistent<Interval>('hs.interval', '1m');
+  const interval: Interval = (INTERVALS as readonly string[]).includes(savedTf) ? savedTf : '1m';
+  const [scaleMode, setScaleMode] = usePersistent<ScaleMode>('hs.scaleMode', 'linear');
   const [nSigFigs, setNSigFigs] = useState<number | null>(4);
   const [heatmap, setHeatmap] = useState(true);
   const [bigTrade, setBigTrade] = useState(() => defaultBigTrade(market));
@@ -87,13 +90,29 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
   const [wallet, setWallet] = useState(overlay ?? '');
   const [fills, setFills] = useState<Fill[] | null>(null);
   const [fillsMsg, setFillsMsg] = useState('');
-  const [indicators, setIndicators] = useIndicators();
+  const [indicators, setIndicatorsRaw] = useIndicators();
+  // Undo / redo for drawings, indicators and chart style. One history for the whole terminal.
+  const [history] = useState(() => new History());
+  const hist = useHistory(history);
   const [tool, setTool] = useState<DrawingKind | null>(null);
   const [clearDrawings, setClearDrawings] = useState(0);
   const [liqMap, setLiqMap] = useState(false);
   const [liqStats, setLiqStats] = useState<LiqStats | null>(null);
   const [drawColor, setDrawColor] = usePersistent('hs.drawColor', '#f5c542');
-  const [chartStyle, setChartStyle] = usePersistent<ChartStyle>('hs.chartStyle', DEFAULT_STYLE);
+  const [chartStyle, setChartStyleRaw] = usePersistent<ChartStyle>('hs.chartStyle', DEFAULT_STYLE);
+  const setIndicators = (next: typeof indicators) => {
+    const prev = indicators;
+    if (next === prev) return;
+    const label = next.length > prev.length ? 'add indicator' : next.length < prev.length ? 'remove indicator' : 'indicator settings';
+    // Typing a length or dragging a colour is merged into one step.
+    history.push({ label, tag: next.length === prev.length ? 'ind' : undefined, undo: () => setIndicatorsRaw(prev), redo: () => setIndicatorsRaw(next) });
+    setIndicatorsRaw(next);
+  };
+  const setChartStyle = (next: ChartStyle) => {
+    const prev = chartStyle;
+    history.push({ label: 'chart style', tag: 'style', undo: () => setChartStyleRaw(prev), redo: () => setChartStyleRaw(next) });
+    setChartStyleRaw(next);
+  };
   const [volProfile, setVolProfile] = usePersistent('hs.volProfile', false);
   const [predict, setPredict] = usePersistent('hs.prediction', false);
   const [pred, setPred] = useState<Prediction | null>(null);
@@ -237,6 +256,34 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Ctrl/Cmd+Z undo, Ctrl+Y or Ctrl/Cmd+Shift+Z redo, Alt+L log scale, Alt+P percent scale.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      // Text fields keep their own undo.
+      if (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.tagName === 'SELECT' || el?.isContentEditable) return;
+      const u = undoKey(e);
+      if (u) {
+        e.preventDefault();
+        if (u === 'undo') history.undo();
+        else history.redo();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        // e.code, because Alt changes e.key on macOS.
+        if (e.code === 'KeyL') {
+          e.preventDefault();
+          setScaleMode((m) => (m === 'log' ? 'linear' : 'log'));
+        } else if (e.code === 'KeyP') {
+          e.preventDefault();
+          setScaleMode((m) => (m === 'percent' ? 'linear' : 'percent'));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [history, setScaleMode]);
+
   // ---------- Alerts from the chart ----------
   const alertAt = (px: number) => {
     const mark = Number(market.ctx.markPx);
@@ -371,7 +418,17 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
         </div>
       )}
       <div className="workspace">
-        <DrawingRail tool={tool} onTool={setTool} onClearDrawings={() => setClearDrawings((n) => n + 1)} drawColor={drawColor} onDrawColor={setDrawColor} />
+        <DrawingRail
+          tool={tool}
+          onTool={setTool}
+          onClearDrawings={() => setClearDrawings((n) => n + 1)}
+          drawColor={drawColor}
+          onDrawColor={setDrawColor}
+          undoLabel={hist.undo}
+          redoLabel={hist.redo}
+          onUndo={() => history.undo()}
+          onRedo={() => history.redo()}
+        />
         {wlOpen && wlSide === 'left' && <div className="dock dock-wl">{watchlist}</div>}
         <div className="main-col">
           <div className="chart-head">
@@ -544,6 +601,9 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
               volProfile={volProfile}
               prediction={predict && !ratio}
               onPrediction={setPred}
+              history={shared ? undefined : history}
+              scaleMode={scaleMode}
+              onScaleMode={setScaleMode}
             />
             {layout > 1 &&
               minis.slice(0, layout - 1).map((cfg, i) => (
