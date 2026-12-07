@@ -21,7 +21,7 @@ a trade is only taken when every step agrees.
 | 3 | **Dealing range, premium / discount** | Is price cheap or expensive? | HTF range = last HTF swing high to swing low. 50% = equilibrium. Shown on the dashboard and scored. Off as a hard filter by default (see results). |
 | 4 | **Liquidity: buy-side / sell-side, draw on liquidity** | Where are the stops resting? Where is price going? | Internal liquidity = unswept swing highs/lows (`pivot` bars each side). External liquidity = previous HTF bar high/low (PDH/PDL on a 1H chart). Drawn as dotted lines until taken. |
 | 5 | **Liquidity sweep / raid (stop hunt)** | Has the "Judas" move happened? | A wick trades through one or more liquidity levels, and the bar **closes back** on the other side. Taking HTF liquidity scores higher. |
-| 6 | **Market structure shift (MSS / CHoCH) with displacement** | Has smart money actually reversed? | Within `N` bars of the sweep, price must **close** beyond the last opposite swing. The move must contain a candle with body ≥ `1.2 × ATR`. A slow, overlapping break is rejected. |
+| 6 | **Market structure shift (MSS / CHoCH) with displacement** | Has smart money actually reversed? | Within `N` bars of the sweep, price must **close** beyond the last opposite swing. The move must contain a candle with body ≥ `1.6 × ATR`. A slow, overlapping break is rejected. |
 | 7 | **Fair value gap (FVG) entry** | Where exactly do I get in? | Newest 3-candle imbalance created by the displacement leg (gap ≥ 0.1 ATR). A limit order sits at the FVG edge (first touch, default) or the CE (50%). The order expires after `N` bars. |
 | 8 | **OTE (optimal trade entry)** | Is the entry deep enough? | Checks whether the entry is at or beyond a 50% retracement of the sweep→MSS leg. Scored on swing timeframes. |
 | 9 | **Killzones** (London 02–05, NY AM 07–10, NY PM 13:30–16, NY time) | When does the setup tend to happen? | Shaded on charts of 15m and below. Scored, and optionally required. |
@@ -38,6 +38,9 @@ a trade is only taken when every step agrees.
 | Intraday: sweep happened in the London / NY AM killzone. Swing TFs: entry at or past the 50% OTE retracement | 20 |
 
 Grades: **A+** ≥ 80, **A** ≥ 65, **B** ≥ 50, **C** below 50.
+
+> In the backtest the grades did **not** rank outcomes (see `research/RESULTS.md`).
+> Treat the score as a checklist readout, not as a probability.
 
 ### Timeframe adaptation
 

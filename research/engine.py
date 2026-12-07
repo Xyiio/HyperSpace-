@@ -167,7 +167,7 @@ def killzone(t_ms: int) -> str:
 @dataclass
 class Params:
     pivot_len: int = 3
-    disp_mult: float = 1.2       # displacement body >= disp_mult * ATR
+    disp_mult: float = 1.6       # displacement body >= disp_mult * ATR
     min_fvg_atr: float = 0.10    # FVG must be at least this * ATR tall
     entry_mode: str = "edge"     # 'ce' (50% of FVG) or 'edge' (first touch)
     stop_buf_atr: float = 0.10

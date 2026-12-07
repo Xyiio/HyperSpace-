@@ -3,7 +3,7 @@
 // ============================================================================
 GE = "Engine (ICT model)"
 pivotLen   = input.int(3, "Swing strength (pivot bars)", minval = 1, maxval = 10, group = GE, tooltip = "Bars on each side that confirm a swing high/low. Swings are the liquidity pools (buy-side above highs, sell-side below lows).")
-dispMult   = input.float(1.2, "Displacement: min body (x ATR)", minval = 0.1, step = 0.1, group = GE, tooltip = "The move that breaks structure must contain a candle whose body is at least this many ATRs. Filters weak, non-institutional breaks.")
+dispMult   = input.float(1.6, "Displacement: min body (x ATR)", minval = 0.1, step = 0.1, group = GE, tooltip = "The move that breaks structure must contain a candle whose body is at least this many ATRs. Filters weak, non-institutional breaks.")
 minFvgAtr  = input.float(0.10, "Min FVG size (x ATR)", minval = 0.0, step = 0.05, group = GE)
 entryMode  = input.string("FVG edge (first touch)", "Entry", options = ["FVG edge (first touch)", "FVG CE (50%)"], group = GE)
 rr         = input.float(3.0, "Reward : risk", minval = 0.5, step = 0.25, group = GE)
@@ -17,7 +17,7 @@ reqBias  = input.bool(true, "Require HTF bias alignment", group = GF)
 reqBias2 = input.bool(true, "Require 2nd HTF bias alignment (top-down)", group = GF)
 reqPD    = input.bool(false, "Require HTF premium/discount", group = GF, tooltip = "Longs only below HTF equilibrium, shorts only above. Classic ICT, but it reduced expectancy in the crypto backtests, so it is off by default.")
 reqKZ    = input.bool(false, "Require killzone (intraday only)", group = GF)
-minScore = input.int(0, "Min confluence score", minval = 0, maxval = 100, step = 5, group = GF)
+minScore = input.int(0, "Min confluence score", minval = 0, maxval = 100, step = 5, group = GF, tooltip = "Checklist score (bias 30, premium/discount 20, external sweep 15, strong displacement 15, killzone or OTE 20). It did not predict outcomes in the crypto backtest, so the default is 0.")
 
 GT = "Timeframes (auto-adapts to the chart)"
 htfMode   = input.string("Auto", "HTF", options = ["Auto", "Manual"], group = GT)
