@@ -1,0 +1,25 @@
+
+// ============================================================================
+// EXECUTION (TradingView broker emulator / webhook algo)
+// ============================================================================
+GX = "Execution"
+riskPct = input.float(1.0, "Risk per trade (% of equity)", minval = 0.05, step = 0.05, group = GX)
+
+plot(showRange ? hEq : na, "HTF equilibrium", color = color.new(color.gray, 30), style = plot.style_stepline, linewidth = 2)
+plot(showPrevHL ? hPrevH : na, "Prev HTF high (BSL)", color = color.new(colBear, 0), style = plot.style_circles)
+plot(showPrevHL ? hPrevL : na, "Prev HTF low (SSL)", color = color.new(colBull, 0), style = plot.style_circles)
+
+f_qty(float e, float s) => math.max(strategy.equity * riskPct / 100 / math.abs(e - s), 0)
+f_msg(string act, string side, float e, float s, float t) =>
+    '{"src":"HS-ICT","action":"' + act + '","symbol":"' + syminfo.ticker + '","side":"' + side + '","entry":' + str.tostring(e) + ',"stop":' + str.tostring(s) + ',"target":' + str.tostring(t) + '}'
+
+if evLong
+    strategy.entry("Long", strategy.long, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "long", sigEntry, sigStop, sigTgt))
+    strategy.exit("Long exit", "Long", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "long", sigEntry, sigStop, sigTgt))
+if evShort
+    strategy.entry("Short", strategy.short, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "short", sigEntry, sigStop, sigTgt))
+    strategy.exit("Short exit", "Short", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "short", sigEntry, sigStop, sigTgt))
+// the engine expired / invalidated the limit order -> cancel it at the broker
+if oSide == 0 and strategy.position_size == 0
+    strategy.cancel("Long")
+    strategy.cancel("Short")

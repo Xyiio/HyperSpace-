@@ -1,0 +1,67 @@
+
+// ============================================================================
+// VISUALS
+// ============================================================================
+plot(showRange ? hRH : na, "HTF range high", color = color.new(colBear, 50), style = plot.style_stepline)
+plot(showRange ? hRL : na, "HTF range low", color = color.new(colBull, 50), style = plot.style_stepline)
+plot(showRange ? hEq : na, "HTF equilibrium", color = color.new(color.gray, 30), style = plot.style_stepline, linewidth = 2)
+plot(showPrevHL ? hPrevH : na, "Prev HTF high (BSL)", color = color.new(colBear, 0), style = plot.style_circles, linewidth = 1)
+plot(showPrevHL ? hPrevL : na, "Prev HTF low (SSL)", color = color.new(colBull, 0), style = plot.style_circles, linewidth = 1)
+
+plotshape(showSweep and evSweepL, "Sell-side sweep", shape.xcross, location.belowbar, color.new(colBull, 30), size = size.tiny)
+plotshape(showSweep and evSweepS, "Buy-side sweep", shape.xcross, location.abovebar, color.new(colBear, 30), size = size.tiny)
+plotshape(showSweep and evMssL, "Bullish MSS", shape.triangleup, location.belowbar, color.new(colBull, 50), size = size.tiny, text = "MSS")
+plotshape(showSweep and evMssS, "Bearish MSS", shape.triangledown, location.abovebar, color.new(colBear, 50), size = size.tiny, text = "MSS")
+
+f_grade(int s) => s >= 80 ? "A+" : s >= 65 ? "A" : s >= 50 ? "B" : "C"
+
+if evLong
+    label.new(bar_index, low, "LONG " + f_grade(sigScore) + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + "\nTP " + str.tostring(sigTgt, format.mintick), style = label.style_label_up, color = colBull, textcolor = color.white, size = size.small)
+if evShort
+    label.new(bar_index, high, "SHORT " + f_grade(sigScore) + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + "\nTP " + str.tostring(sigTgt, format.mintick), style = label.style_label_down, color = colBear, textcolor = color.white, size = size.small)
+plotshape(evWin, "Target hit", shape.diamond, location.abovebar, colBull, size = size.tiny)
+plotshape(evLoss, "Stop hit", shape.diamond, location.belowbar, colBear, size = size.tiny)
+
+// ============================================================================
+// DASHBOARD
+// ============================================================================
+f_pos(string p) => p == "Top right" ? position.top_right : p == "Bottom right" ? position.bottom_right : p == "Top left" ? position.top_left : position.bottom_left
+f_biasTxt(int b) => b == 1 ? "BULL" : b == -1 ? "BEAR" : "NEUTRAL"
+f_biasCol(int b) => b == 1 ? colBull : b == -1 ? colBear : color.gray
+
+var table dash = table.new(f_pos(dashPos), 2, 12, bgcolor = color.new(#131722, 10), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 50), frame_width = 1)
+
+f_row(int r, string k, string v, color c) =>
+    table.cell(dash, 0, r, k, text_color = color.new(color.white, 30), text_size = size.small, text_halign = text.align_left)
+    table.cell(dash, 1, r, v, text_color = c, text_size = size.small, text_halign = text.align_right)
+
+if showDash and barstate.islast
+    aligned = hBias != 0 and (not has2 or hBias2 == hBias)
+    pdPct = na(hRH) or na(hRL) or hRH == hRL ? na : (close - hRL) / (hRH - hRL) * 100
+    pdTxt = na(pdPct) ? "-" : (pdPct > 50 ? "PREMIUM " : "DISCOUNT ") + str.tostring(pdPct, "#") + "%"
+    state = pSide != 0 ? (pSide == 1 ? "IN LONG" : "IN SHORT") : oSide != 0 ? (oSide == 1 ? "LONG LIMIT @ " : "SHORT LIMIT @ ") + str.tostring(oEntry, format.mintick) : array.get(sMssB, 0) >= 0 or array.get(sMssB, 1) >= 0 ? "MSS - waiting FVG" : array.get(sBar, 0) >= 0 ? "SSL swept - wait MSS up" : array.get(sBar, 1) >= 0 ? "BSL swept - wait MSS down" : "Waiting for sweep"
+    wr = nTrades > 0 ? nWins * 100.0 / nTrades : na
+    pf = grossL > 0 ? grossW / grossL : na
+    table.cell(dash, 0, 0, "HyperSpace ICT", text_color = color.white, text_size = size.normal)
+    table.cell(dash, 1, 0, timeframe.period + " → " + htf + (has2 ? " → " + htf2 : ""), text_color = color.white, text_size = size.small)
+    f_row(1, "HTF bias (" + htf + ")", f_biasTxt(hBias), f_biasCol(hBias))
+    f_row(2, "2nd HTF bias (" + htf2 + ")", has2 ? f_biasTxt(hBias2) : "n/a", f_biasCol(hBias2))
+    f_row(3, "Top-down aligned", aligned ? (hBias == 1 ? "YES - longs only" : "YES - shorts only") : "NO - stand aside", aligned ? f_biasCol(hBias) : color.orange)
+    f_row(4, "HTF dealing range", pdTxt, na(pdPct) ? color.gray : pdPct > 50 ? colBear : colBull)
+    f_row(5, "Draw on liquidity", hBias == 1 ? "BSL " + str.tostring(hPrevH, format.mintick) : hBias == -1 ? "SSL " + str.tostring(hPrevL, format.mintick) : "-", f_biasCol(hBias))
+    f_row(6, "Killzone", useKZ ? kzName : "n/a (swing TF)", kzPrime ? color.yellow : color.gray)
+    f_row(7, "Setup state", state, color.white)
+    f_row(8, "Last signal", lastSig, color.white)
+    f_row(9, "Trades (this chart)", str.tostring(nTrades), color.white)
+    f_row(10, "Win rate / PF", na(wr) ? "-" : str.tostring(wr, "#") + "% / " + (na(pf) ? "-" : str.tostring(pf, "#.##")), na(pf) ? color.gray : pf >= 1 ? colBull : colBear)
+    f_row(11, "Expectancy (net)", nTrades > 0 ? str.tostring(sumR / nTrades, "+#.##;-#.##") + " R  (" + str.tostring(sumR, "+#.#;-#.#") + " R)" : "-", sumR >= 0 ? colBull : colBear)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+alertcondition(evLong, "HS-ICT Long setup", "HS-ICT LONG limit on {{ticker}} {{interval}}")
+alertcondition(evShort, "HS-ICT Short setup", "HS-ICT SHORT limit on {{ticker}} {{interval}}")
+alertcondition(evFill, "HS-ICT Entry filled", "HS-ICT entry filled on {{ticker}} {{interval}}")
+alertcondition(evWin or evLoss, "HS-ICT Trade closed", "HS-ICT trade closed on {{ticker}} {{interval}}")
+if evLong or evShort
+    alert('{"src":"HS-ICT","symbol":"' + syminfo.ticker + '","tf":"' + timeframe.period + '","side":"' + (evLong ? "long" : "short") + '","type":"limit","entry":' + str.tostring(sigEntry) + ',"stop":' + str.tostring(sigStop) + ',"target":' + str.tostring(sigTgt) + ',"score":' + str.tostring(sigScore) + ',"expire_bars":' + str.tostring(fillBars) + '}', alert.freq_once_per_bar_close)
