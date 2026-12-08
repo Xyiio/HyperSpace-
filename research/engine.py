@@ -301,7 +301,8 @@ def score_setup(f: dict, use_kz: bool) -> int:
     return s
 
 
-def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | None = None):
+def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | None = None,
+        sig_log: list | None = None):
     o, h, l, c, t = (df[k].values.astype(float) for k in "ohlct")
     t = df.t.values
     N = len(c)
@@ -501,8 +502,6 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
             if sc < p.min_score:
                 continue
             signals += 1
-            if order is not None or pos is not None:
-                continue
             if side == 1:
                 htf_lv = [(hph[i], 2), (hrh[i], 3)] + ([(h2ph[i], 3), (h2rh[i], 3)] if has2 else [])
                 swings = [x[0] for x in highs]
@@ -515,6 +514,11 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
                 skipped_no_liq += 1
                 continue
             tp1, tp2 = tps
+            if sig_log is not None:  # every qualified setup, independent of open positions
+                sig_log.append(dict(side=side, sig_bar=i, entry=entry, stop=stop, tp1=tp1,
+                                    trend=f["trend_al"]))
+            if order is not None or pos is not None:
+                continue
             final = tp2 if not math.isnan(tp2) else tp1
             f["tp_rr"] = side * (final - entry) / risk
             f["tp1_rr"] = side * (tp1 - entry) / risk

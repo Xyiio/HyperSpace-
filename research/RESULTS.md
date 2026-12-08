@@ -122,6 +122,47 @@ What this shows:
 * **Scale-out** lifts the win rate from about 30% to about 39% (easier to
   execute and to sit through) for similar expectancy.
 
+## Does the liquidity grab itself carry the edge? (`research/excursion.py`)
+
+To separate "the setup has edge" from "the exit leaves edge behind", every
+qualified setup was filled and then **held with no target** until its stop (or
+500 bars). The question: how often does price reach +X R before −1R?
+
+Two benchmarks:
+* **Random walk:** P = 1 / (1 + X).
+* **Random entries:** same coin, timeframe, **same side** and same stop size in
+  ATR, at a random time. This isolates the *timing* (sweep → MSS → FVG) from the
+  *direction*, which the HTF trend filter chooses.
+
+| +X R before −1R | Random walk | Random entries, same side | Setups | Setups IS | Setups OOS | Net EV if target = X |
+|---|---|---|---|---|---|---|
+| 1R | 50.0% | 51.6% | 49.4% | 51.0% | 47.2% | −0.08R |
+| 2R | 33.3% | 36.1% | 35.3% | 35.0% | 35.6% | −0.01R |
+| 3R | 25.0% | 28.5% | 28.6% | 27.8% | 29.7% | +0.08R |
+| 4R | 20.0% | 23.2% | 25.0% | 23.4% | 27.2% | **+0.19R** |
+| 5R | 16.7% | 18.8% | 21.0% | 18.8% | 24.1% | **+0.20R** |
+| 7R | 12.5% | 13.3% | 15.2% | 12.3% | 19.1% | +0.15R |
+| 10R | 9.1% | 7.6% | 8.7% | 5.8% | 12.5% | −0.11R |
+
+751 setups, 2,253 random controls. 16% of setups were never stopped within 500 bars.
+
+What this says:
+
+1. **Most of the edge is the direction, not the timing.** Random entries on the
+   same side as the HTF trend do almost as well as the setups. Up to 3R the
+   sweep → MSS → FVG timing adds nothing measurable.
+2. **The timing helps a little on bigger moves.** At 4–7R the setups beat
+   same-side random entries by 1.5–2 percentage points (for example 21.0% vs
+   18.8% at 5R). This fits the idea that a real stop run sometimes starts an
+   expansion leg, but it is not statistically significant with this sample.
+3. **The nearest-pool exit (about 3R) leaves money on the table.** If the edge
+   lives in the larger moves, targets of about 4–5R capture more: +0.19–0.20R
+   per trade across all data and +0.11R in-sample at 4R, versus +0.05R in-sample
+   for the default.
+4. **About half of all setups never reach +1R.** On these charts, a swing being
+   swept is mostly noise. The model cannot tell a real institutional stop run
+   from an ordinary wick using price alone.
+
 ## Results with the defaults (HTF trend filter + nearest-pool target, R per trade, net of costs)
 
 ```
