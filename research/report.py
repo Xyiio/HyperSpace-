@@ -51,6 +51,20 @@ if __name__ == "__main__":
     print("\nkillzone (intraday):")
     d = df[df.tf.isin(["5m", "15m"])]
     print(d.groupby(d.kz.fillna("-")).r.agg(["count", "mean"]).round(3))
+    print("\nEXIT MODES (same entries; liquidity targets skip setups with no pool between min R and 8R)")
+    for nm, kw in (("fixed 3R", dict(target_mode="fixed")),
+                   ("nearest pool >=2R (default)", dict(target_mode="nearest", min_rr=2.0)),
+                   ("strong pool >=1.5R", dict(target_mode="strong", min_rr=1.5)),
+                   ("strong pool >=2R", dict(target_mode="strong", min_rr=2.0)),
+                   ("scale out (>=1R, runner >=1.5R)", dict(target_mode="scale", min_rr=1.5))):
+        d = collect(Params(**kw))
+        line = [f"{nm:32s}"]
+        for seg, m in (("IS", ~d.oos), ("OOS", d.oos)):
+            lo, hi, _ = ci(d[m].r.values)
+            line.append(f"{seg} n={m.sum():4d} exp={d[m].r.mean():+.3f} win={(d[m].r > 0).mean():.2f} CI[{lo:+.3f},{hi:+.3f}]")
+        sides = d.groupby("side").r.mean()
+        line.append(f"avg target {d.tp_rr.mean():.2f}R | long {sides.get(1, float('nan')):+.2f} short {sides.get(-1, float('nan')):+.2f}")
+        print("  " + " | ".join(line))
     raw = collect(Params(min_trend=-999))
     print(f"\nraw model (no bias filters): n={len(raw)} exp={raw.r.mean():+.3f} win={(raw.r>0).mean():.3f}")
     print(f"filtered (defaults):        n={len(df)} exp={df.r.mean():+.3f} win={(df.r>0).mean():.3f}")

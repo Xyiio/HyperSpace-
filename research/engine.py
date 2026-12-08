@@ -197,7 +197,12 @@ class Params:
     min_fvg_atr: float = 0.10    # FVG must be at least this * ATR tall
     entry_mode: str = "edge"     # 'ce' (50% of FVG) or 'edge' (first touch)
     stop_buf_atr: float = 0.10
-    rr: float = 3.0
+    rr: float = 3.0              # only used by target_mode="fixed"
+    target_mode: str = "nearest" # fixed | nearest | strong | scale  (liquidity targets)
+    min_rr: float = 2.0          # a liquidity target closer than this (in R) is not worth it
+    max_rr: float = 8.0          # ignore pools further than this
+    tp1_min_rr: float = 1.0      # scale mode: first partial needs at least this
+    eq_tol_atr: float = 0.25     # swings within this * ATR count as equal highs/lows
     min_risk_atr: float = 0.30
     max_risk_atr: float = 4.0
     require_bias: bool = False   # legacy filter: HTF structure must agree
@@ -225,7 +230,61 @@ class Trade:
     r: float = 0.0
     score: int = 0
     cost_r: float = 0.0
+    risk: float = 0.0
+    tp2: float = float("nan")    # scale mode: runner target (NaN = single target)
+    cur_stop: float = 0.0
+    frac: float = 1.0
+    tp1_done: bool = False
+    realized: float = 0.0
     feats: dict = field(default_factory=dict)
+
+
+def liquidity_pools(side, entry, tol, swings, htf_levels):
+    """Opposing resting liquidity beyond `entry`, nearest first.
+
+    side=1 (long)  -> buy-side liquidity ABOVE entry: stops of shorts / breakout buys
+    side=-1 (short)-> sell-side liquidity BELOW entry: stops of longs
+    swings      : unswept swing prices on that side (strength 1, +1 per equal level)
+    htf_levels  : [(price, strength)] previous-HTF-bar extremes (2), HTF range extremes (3)
+    Levels within `tol` of each other merge into one pool (equal highs/lows),
+    strength = strongest member + 1 per extra member.
+    """
+    raw = [(x, 1) for x in swings] + [(x, s) for x, s in htf_levels if not math.isnan(x)]
+    raw = [(x, s) for x, s in raw if (x > entry if side == 1 else x < entry)]
+    raw.sort(key=lambda z: side * (z[0] - entry))
+    pools = []
+    for x, st in raw:
+        if pools and abs(x - pools[-1][0]) <= tol:
+            px, ps, n = pools[-1]
+            # the far edge of the cluster is where the stops rest
+            pools[-1] = (max(px, x) if side == 1 else min(px, x), max(ps, st), n + 1)
+        else:
+            pools.append((x, st, 1))
+    return [(x, st + (n - 1)) for x, st, n in pools]
+
+
+def pick_targets(p, side, entry, risk, pools):
+    """Return (tp1, tp2) or None if the setup has no worthwhile draw on liquidity."""
+    rr = lambda x: side * (x - entry) / risk
+    if p.target_mode == "fixed":
+        return entry + side * p.rr * risk, float("nan")
+    ok = [(x, st) for x, st in pools if rr(x) <= p.max_rr]
+    if p.target_mode == "nearest":
+        c = [x for x, st in ok if rr(x) >= p.min_rr]
+        return (c[0], float("nan")) if c else None
+    if p.target_mode == "strong":
+        c = [x for x, st in ok if rr(x) >= p.min_rr and st >= 2]
+        return (c[0], float("nan")) if c else None
+    if p.target_mode == "scale":
+        c1 = [x for x, st in ok if rr(x) >= p.tp1_min_rr]
+        if not c1:
+            return None
+        tp1 = c1[0]
+        c2 = [x for x, st in ok if st >= 2 and rr(x) >= max(p.min_rr, rr(tp1)) and x != tp1]
+        if c2:
+            return tp1, c2[0]
+        return (tp1, float("nan")) if rr(tp1) >= p.min_rr else None
+    raise ValueError(p.target_mode)
 
 
 def score_setup(f: dict, use_kz: bool) -> int:
@@ -255,11 +314,13 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
     ht1 = np.nan_to_num(H["trend"].values)
     hb2 = np.zeros(N)
     ht2 = np.zeros(N)
+    h2ph = h2pl = h2rh = h2rl = np.full(N, np.nan)
     has2 = hdf2 is not None
     if has2:
         H2 = map_htf(t, htf_context(hdf2))
         hb2 = H2.bias.values
         ht2 = np.nan_to_num(H2.trend.values)
+        h2ph, h2pl, h2rh, h2rl = (H2[k].values for k in ("ph", "pl", "rh", "rl"))
 
     highs: list[list] = []  # [price, bar]
     lows: list[list] = []
@@ -272,19 +333,31 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
     pos = None     # open trade
     trades: list[Trade] = []
     signals = 0
+    skipped_no_liq = 0
 
     for i in range(N):
         if math.isnan(a[i]):
             continue
         # ---------- manage open position ----------
         if pos is not None and i > pos.fill_bar:
-            if pos.side == 1:
-                hit_s, hit_t = l[i] <= pos.stop, h[i] >= pos.target
+            sd = pos.side
+            done = False
+            # stop first (conservative when a bar touches both)
+            if (l[i] <= pos.cur_stop) if sd == 1 else (h[i] >= pos.cur_stop):
+                pos.realized += pos.frac * sd * (pos.cur_stop - pos.entry) / pos.risk
+                done = True
             else:
-                hit_s, hit_t = h[i] >= pos.stop, l[i] <= pos.target
-            if hit_s or hit_t:
-                gross = -1.0 if hit_s else p.rr
-                pos.r = gross - pos.cost_r
+                tgt = pos.tp2 if pos.tp1_done else pos.target
+                if (h[i] >= tgt) if sd == 1 else (l[i] <= tgt):
+                    if not pos.tp1_done and not math.isnan(pos.tp2):
+                        # partial at the first pool, runner to the next strong pool, stop to breakeven
+                        pos.realized += 0.5 * sd * (pos.target - pos.entry) / pos.risk
+                        pos.frac, pos.tp1_done, pos.cur_stop = 0.5, True, pos.entry
+                    else:
+                        pos.realized += pos.frac * sd * (tgt - pos.entry) / pos.risk
+                        done = True
+            if done:
+                pos.r = pos.realized - pos.cost_r
                 pos.exit_bar = i
                 trades.append(pos)
                 pos = None
@@ -430,10 +503,24 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
             signals += 1
             if order is not None or pos is not None:
                 continue
-            target = entry + side * p.rr * risk
+            if side == 1:
+                htf_lv = [(hph[i], 2), (hrh[i], 3)] + ([(h2ph[i], 3), (h2rh[i], 3)] if has2 else [])
+                swings = [x[0] for x in highs]
+            else:
+                htf_lv = [(hpl[i], 2), (hrl[i], 3)] + ([(h2pl[i], 3), (h2rl[i], 3)] if has2 else [])
+                swings = [x[0] for x in lows]
+            pools = liquidity_pools(side, entry, p.eq_tol_atr * a[i], swings, htf_lv)
+            tps = pick_targets(p, side, entry, risk, pools)
+            if tps is None:
+                skipped_no_liq += 1
+                continue
+            tp1, tp2 = tps
+            final = tp2 if not math.isnan(tp2) else tp1
+            f["tp_rr"] = side * (final - entry) / risk
+            f["tp1_rr"] = side * (tp1 - entry) / risk
             cost_r = (p.cost_pct / 100.0) * entry / risk
-            tr = Trade(side=side, sig_bar=i, entry=entry, stop=stop, target=target,
-                       score=sc, feats=f, cost_r=cost_r)
+            tr = Trade(side=side, sig_bar=i, entry=entry, stop=stop, target=tp1, tp2=tp2,
+                       score=sc, feats=f, cost_r=cost_r, risk=risk, cur_stop=stop)
             order = tr
     return trades, signals
 

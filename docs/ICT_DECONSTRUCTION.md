@@ -25,7 +25,7 @@ a trade is only taken when every step agrees.
 | 7 | **Fair value gap (FVG) entry** | Where exactly do I get in? | Newest 3-candle imbalance created by the displacement leg (gap ≥ 0.1 ATR). A limit order sits at the FVG edge (first touch, default) or the CE (50%). The order expires after `N` bars. |
 | 8 | **OTE (optimal trade entry)** | Is the entry deep enough? | Checks whether the entry is at or beyond a 50% retracement of the sweep→MSS leg. Scored on swing timeframes. |
 | 9 | **Killzones** (London 02–05, NY AM 07–10, NY PM 13:30–16, NY time) | When does the setup tend to happen? | Shaded on charts of 15m and below. Scored, and optionally required. |
-| 10 | **Risk: stop beyond the sweep, target the opposing liquidity** | Where am I wrong? Where do I get paid? | Stop = sweep extreme ± 0.1 ATR. Target = fixed R multiple (default 3R). Risk must be 0.3–4 ATR, otherwise the setup is skipped. |
+| 10 | **Risk: stop beyond the sweep, target the opposing liquidity (draw on liquidity)** | Where am I wrong? Where do I get paid? | Stop = sweep extreme ± 0.1 ATR. **Target = the nearest opposing resting-liquidity pool at least 2R away** (buy-side above for longs, sell-side below for shorts): unswept swings, equal highs/lows (merged), previous HTF bar high/low, HTF range high/low and bigger-HTF levels. No pool within 2–8R → no trade. Options: strong pool, scale out (½ at first pool, breakeven, runner to next strong pool), fixed R. |
 
 ### Setup grade (HTF trend alignment)
 

@@ -13,12 +13,25 @@ f_qty(float e, float s) => math.max(strategy.equity * riskPct / 100 / math.abs(e
 f_msg(string act, string side, float e, float s, float t) =>
     '{"src":"HS-ICT","action":"' + act + '","symbol":"' + syminfo.ticker + '","side":"' + side + '","entry":' + str.tostring(e) + ',"stop":' + str.tostring(s) + ',"target":' + str.tostring(t) + '}'
 
+f_open(string id, bool isLong) =>
+    dir = isLong ? strategy.long : strategy.short
+    sd = isLong ? "long" : "short"
+    strategy.entry(id, dir, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", sd, sigEntry, sigStop, sigTgt))
+    if na(sigTp2)
+        strategy.exit(id + " exit", id, stop = sigStop, limit = sigTgt, alert_message = f_msg("close", sd, sigEntry, sigStop, sigTgt))
+    else
+        // scale out: half at the first liquidity pool, rest at the next strong pool
+        strategy.exit(id + " tp1", id, qty_percent = 50, stop = sigStop, limit = sigTgt, alert_message = f_msg("partial", sd, sigEntry, sigStop, sigTgt))
+        strategy.exit(id + " tp2", id, stop = sigStop, limit = sigTp2, alert_message = f_msg("close", sd, sigEntry, sigStop, sigTp2))
+
 if evLong
-    strategy.entry("Long", strategy.long, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "long", sigEntry, sigStop, sigTgt))
-    strategy.exit("Long exit", "Long", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "long", sigEntry, sigStop, sigTgt))
+    f_open("Long", true)
 if evShort
-    strategy.entry("Short", strategy.short, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "short", sigEntry, sigStop, sigTgt))
-    strategy.exit("Short exit", "Short", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "short", sigEntry, sigStop, sigTgt))
+    f_open("Short", false)
+// first pool hit -> move the runner's stop to breakeven
+if evTp1
+    id = pSide == 1 ? "Long" : "Short"
+    strategy.exit(id + " tp2", id, stop = pEntry, limit = pTp2, alert_message = f_msg("close", pSide == 1 ? "long" : "short", pEntry, pEntry, pTp2))
 // the engine expired / invalidated the limit order -> cancel it at the broker
 if oSide == 0 and strategy.position_size == 0
     strategy.cancel("Long")

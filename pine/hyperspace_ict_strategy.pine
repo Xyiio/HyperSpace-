@@ -14,7 +14,13 @@ pivotLen   = input.int(3, "Swing strength (pivot bars)", minval = 1, maxval = 10
 dispMult   = input.float(1.6, "Displacement: min body (x ATR)", minval = 0.1, step = 0.1, group = GE, tooltip = "The move that breaks structure must contain a candle whose body is at least this many ATRs. Filters weak, non-institutional breaks.")
 minFvgAtr  = input.float(0.10, "Min FVG size (x ATR)", minval = 0.0, step = 0.05, group = GE)
 entryMode  = input.string("FVG edge (first touch)", "Entry", options = ["FVG edge (first touch)", "FVG CE (50%)"], group = GE)
-rr         = input.float(3.0, "Reward : risk", minval = 0.5, step = 0.25, group = GE)
+GL = "Targets (resting liquidity)"
+targetMode = input.string("Liquidity: nearest pool", "Target", options = ["Liquidity: nearest pool", "Liquidity: strong pool", "Liquidity: scale out", "Fixed R"], group = GL, tooltip = "Liquidity targets aim at the opposing resting orders: buy-side liquidity (stops above swing highs) for longs, sell-side liquidity (stops below swing lows) for shorts. Pools = unswept swings, equal highs/lows (merged, stronger) and HTF levels (previous HTF bar high/low, HTF range high/low, bigger-HTF levels). Nearest pool: first pool at least Min R away. Strong pool: first equal-highs/lows or HTF pool. Scale out: half at the first pool, stop to breakeven, rest at the next strong pool. A setup with no pool in range is skipped.")
+minRR      = input.float(2.0, "Min R to a liquidity target", minval = 0.5, step = 0.25, group = GL)
+maxRR      = input.float(8.0, "Ignore pools beyond (R)", minval = 1.0, step = 0.5, group = GL)
+tp1MinRR   = input.float(1.0, "Scale out: min R for first partial", minval = 0.25, step = 0.25, group = GL)
+eqTolAtr   = input.float(0.25, "Equal highs/lows tolerance (x ATR)", minval = 0.0, step = 0.05, group = GL)
+rr         = input.float(3.0, "Fixed R target", minval = 0.5, step = 0.25, group = GL)
 stopBufAtr = input.float(0.10, "Stop buffer beyond sweep (x ATR)", minval = 0.0, step = 0.05, group = GE)
 minRiskAtr = input.float(0.30, "Min risk (x ATR)", minval = 0.0, step = 0.05, group = GE)
 maxRiskAtr = input.float(4.0, "Max risk (x ATR)", minval = 0.5, step = 0.25, group = GE)
@@ -174,6 +180,7 @@ var float oEntry = na
 var float oStop  = na
 var float oTgt   = na
 var float oCost  = na
+var float oTp2   = na
 var int   oScore = na
 var float oTrend = na
 var int   pSide = 0
@@ -182,6 +189,12 @@ var float pEntry = na
 var float pStop  = na
 var float pTgt   = na
 var float pCost  = na
+var float pTp2   = na
+var float pRisk  = na
+var float pCurStop = na
+var float pFrac  = 1.0
+var bool  pTp1Done = false
+var float pReal  = 0.0
 
 // scorecard
 var int   nTrades = 0
@@ -210,6 +223,8 @@ bool evMssS  = false
 float sigEntry = na
 float sigStop  = na
 float sigTgt   = na
+float sigTp2   = na
+bool  evTp1    = false
 int   sigScore = na
 float sigTrend = na
 
@@ -219,13 +234,29 @@ float closedR2 = na   // trade filled AND stopped this bar
 ready = not na(atr)
 
 // ---------------------------------------------------------------- position
+// stop is checked first (conservative when a bar touches both stop and target)
 if ready and pSide != 0 and bar_index > pFill
-    hitS = pSide == 1 ? low <= pStop : high >= pStop
-    hitT = pSide == 1 ? high >= pTgt : low <= pTgt
-    if hitS or hitT
-        closedR1 := (hitS ? -1.0 : rr) - pCost
-        evWin  := not hitS
-        evLoss := hitS
+    bool done = false
+    if pSide == 1 ? low <= pCurStop : high >= pCurStop
+        pReal += pFrac * pSide * (pCurStop - pEntry) / pRisk
+        done := true
+    else
+        tgt = pTp1Done ? pTp2 : pTgt
+        if pSide == 1 ? high >= tgt : low <= tgt
+            if not pTp1Done and not na(pTp2)
+                // partial at the first pool, runner to the next strong pool, stop to breakeven
+                pReal += 0.5 * pSide * (pTgt - pEntry) / pRisk
+                pFrac := 0.5
+                pTp1Done := true
+                pCurStop := pEntry
+                evTp1 := true
+            else
+                pReal += pFrac * pSide * (tgt - pEntry) / pRisk
+                done := true
+    if done
+        closedR1 := pReal - pCost
+        evWin  := closedR1 > 0
+        evLoss := closedR1 <= 0
         pSide := 0
 
 // ---------------------------------------------------------------- pending order
@@ -239,6 +270,12 @@ if ready and oSide != 0 and bar_index > oBar
         pStop := oStop
         pTgt := oTgt
         pCost := oCost
+        pTp2 := oTp2
+        pRisk := math.abs(oEntry - oStop)
+        pCurStop := oStop
+        pFrac := 1.0
+        pTp1Done := false
+        pReal := 0.0
         oSide := 0
         evFill := true
         stopNow = pSide == 1 ? low <= pStop : high >= pStop
@@ -341,6 +378,80 @@ if ready
                 else
                     evSweepS := true
 
+// ---------------------------------------------------------------- liquidity targets
+// Opposing resting liquidity beyond `entry`, nearest first.
+// Long  -> buy-side liquidity above (stops of shorts above swing highs)
+// Short -> sell-side liquidity below (stops of longs below swing lows)
+// strength: swing 1, previous HTF bar extreme 2, HTF range extreme / bigger-HTF level 3,
+// +1 for every extra level merged within the equal-highs/lows tolerance.
+f_pools(int side, float entry, float tol) =>
+    float[] px = array.new_float()
+    int[] st = array.new_int()
+    src = side == 1 ? liqH : liqL
+    for x in src
+        if side == 1 ? x > entry : x < entry
+            array.push(px, x)
+            array.push(st, 1)
+    lv = side == 1 ? array.from(hPrevH, hRH, h2PrevH, h2RH) : array.from(hPrevL, hRL, h2PrevL, h2RL)
+    sv = array.from(2, 3, 3, 3)
+    for j = 0 to 3
+        x = array.get(lv, j)
+        if (j < 2 or has2) and not na(x) and (side == 1 ? x > entry : x < entry)
+            array.push(px, x)
+            array.push(st, array.get(sv, j))
+    float[] cPx = array.new_float()
+    int[] cMax = array.new_int()
+    int[] cN = array.new_int()
+    if array.size(px) > 0
+        float[] dist = array.new_float()
+        for x in px
+            array.push(dist, math.abs(x - entry))
+        for ii in array.sort_indices(dist, order.ascending)
+            x = array.get(px, ii)
+            sx = array.get(st, ii)
+            n = array.size(cPx)
+            if n > 0 and math.abs(x - array.get(cPx, n - 1)) <= tol
+                // equal highs / lows: stops rest beyond the far edge of the cluster
+                array.set(cPx, n - 1, side == 1 ? math.max(array.get(cPx, n - 1), x) : math.min(array.get(cPx, n - 1), x))
+                array.set(cMax, n - 1, math.max(array.get(cMax, n - 1), sx))
+                array.set(cN, n - 1, array.get(cN, n - 1) + 1)
+            else
+                array.push(cPx, x)
+                array.push(cMax, sx)
+                array.push(cN, 1)
+    int[] cSt = array.new_int()
+    for [j, x] in cPx
+        array.push(cSt, array.get(cMax, j) + array.get(cN, j) - 1)
+    [cPx, cSt]
+
+f_pick(int side, float entry, float risk, float[] cPx, int[] cSt) =>
+    float tp1 = na
+    float tp2 = na
+    if targetMode == "Fixed R"
+        tp1 := entry + side * rr * risk
+    else
+        for [j, x] in cPx
+            r = side * (x - entry) / risk
+            sx = array.get(cSt, j)
+            if r <= maxRR
+                if targetMode == "Liquidity: nearest pool"
+                    if na(tp1) and r >= minRR
+                        tp1 := x
+                else if targetMode == "Liquidity: strong pool"
+                    if na(tp1) and r >= minRR and sx >= 2
+                        tp1 := x
+                else
+                    if na(tp1)
+                        if r >= tp1MinRR
+                            tp1 := x
+                    else if na(tp2) and sx >= 2 and r >= math.max(minRR, side * (tp1 - entry) / risk)
+                        tp2 := x
+        if targetMode == "Liquidity: scale out" and not na(tp1) and na(tp2) and side * (tp1 - entry) / risk < minRR
+            tp1 := na
+    [tp1, tp2]
+
+f_strTag(int s) => s >= 3 ? "HTF/strong" : s == 2 ? "equal/HTF" : "swing"
+
 // ---------------------------------------------------------------- MSS -> FVG -> order
 if ready
     for k = 0 to 1
@@ -407,19 +518,23 @@ if ready
                     trendAl = side * htfTrend
                     trendOk = trendMode == "HTF trend score" ? trendAl >= minTrend and trendAl != 0 : trendMode == "Both HTF biases agree" ? biasOk and bias2Ok : true
                     sc = (biasOk ? 30 : 0) + (pdOk ? 20 : 0) + (array.get(sExtSw, k) ? 15 : 0) + (array.get(sDisp, k) >= 2.0 ? 15 : 0) + (useKZ ? (array.get(sKz, k) == "London" or array.get(sKz, k) == "NY AM" ? 20 : 0) : (ote ? 20 : 0))
-                    pass = okRisk and okPx and trendOk and (not reqPD or pdOk) and sc >= minScore
+                    [cPx, cSt] = f_pools(side, entry, eqTolAtr * atr)
+                    [tp1, tp2] = f_pick(side, entry, math.max(risk, syminfo.mintick), cPx, cSt)
+                    pass = okRisk and okPx and trendOk and (not reqPD or pdOk) and sc >= minScore and not na(tp1)
                     if pass and oSide == 0 and pSide == 0
                         oSide := side
                         oBar := bar_index
                         oEntry := entry
                         oStop := stop
-                        oTgt := entry + side * rr * risk
+                        oTgt := tp1
+                        oTp2 := tp2
                         oCost := costPct / 100 * entry / risk
                         oScore := sc
                         oTrend := trendAl
                         sigEntry := entry
                         sigStop := stop
                         sigTgt := oTgt
+                        sigTp2 := tp2
                         sigScore := sc
                         sigTrend := trendAl
                         if side == 1
@@ -433,6 +548,8 @@ if ready
                             line.new(bar_index, entry, bar_index + fillBars, entry, color = c, width = 2)
                             line.new(bar_index, stop, bar_index + fillBars, stop, color = colBear, style = line.style_dashed)
                             line.new(bar_index, oTgt, bar_index + fillBars, oTgt, color = colBull, style = line.style_dashed)
+                            if not na(tp2)
+                                line.new(bar_index, tp2, bar_index + fillBars, tp2, color = colBull, style = line.style_dotted, width = 2)
 
 // ============================================================================
 // EXECUTION (TradingView broker emulator / webhook algo)
@@ -448,12 +565,25 @@ f_qty(float e, float s) => math.max(strategy.equity * riskPct / 100 / math.abs(e
 f_msg(string act, string side, float e, float s, float t) =>
     '{"src":"HS-ICT","action":"' + act + '","symbol":"' + syminfo.ticker + '","side":"' + side + '","entry":' + str.tostring(e) + ',"stop":' + str.tostring(s) + ',"target":' + str.tostring(t) + '}'
 
+f_open(string id, bool isLong) =>
+    dir = isLong ? strategy.long : strategy.short
+    sd = isLong ? "long" : "short"
+    strategy.entry(id, dir, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", sd, sigEntry, sigStop, sigTgt))
+    if na(sigTp2)
+        strategy.exit(id + " exit", id, stop = sigStop, limit = sigTgt, alert_message = f_msg("close", sd, sigEntry, sigStop, sigTgt))
+    else
+        // scale out: half at the first liquidity pool, rest at the next strong pool
+        strategy.exit(id + " tp1", id, qty_percent = 50, stop = sigStop, limit = sigTgt, alert_message = f_msg("partial", sd, sigEntry, sigStop, sigTgt))
+        strategy.exit(id + " tp2", id, stop = sigStop, limit = sigTp2, alert_message = f_msg("close", sd, sigEntry, sigStop, sigTp2))
+
 if evLong
-    strategy.entry("Long", strategy.long, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "long", sigEntry, sigStop, sigTgt))
-    strategy.exit("Long exit", "Long", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "long", sigEntry, sigStop, sigTgt))
+    f_open("Long", true)
 if evShort
-    strategy.entry("Short", strategy.short, qty = f_qty(sigEntry, sigStop), limit = sigEntry, alert_message = f_msg("open", "short", sigEntry, sigStop, sigTgt))
-    strategy.exit("Short exit", "Short", stop = sigStop, limit = sigTgt, alert_message = f_msg("close", "short", sigEntry, sigStop, sigTgt))
+    f_open("Short", false)
+// first pool hit -> move the runner's stop to breakeven
+if evTp1
+    id = pSide == 1 ? "Long" : "Short"
+    strategy.exit(id + " tp2", id, stop = pEntry, limit = pTp2, alert_message = f_msg("close", pSide == 1 ? "long" : "short", pEntry, pEntry, pTp2))
 // the engine expired / invalidated the limit order -> cancel it at the broker
 if oSide == 0 and strategy.position_size == 0
     strategy.cancel("Long")

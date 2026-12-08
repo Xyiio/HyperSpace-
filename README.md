@@ -10,7 +10,9 @@ into objective, non-repainting rules, and adapt to whatever timeframe you chart.
 
 **Model:** weighted HTF trend strength (the bigger timeframe counts more) →
 liquidity sweep with rejection → market-structure shift with displacement →
-limit entry at the FVG → stop beyond the sweep, 3R target. Setups are graded
+limit entry at the FVG → stop beyond the sweep → **target at the nearest
+opposing resting-liquidity pool** (buy-side above for longs, sell-side below
+for shorts) at least 2R away. Setups are graded
 **A** (with the HTF trend) or **C** (counter-trend, dropped by default).
 
 | File | What it is |
@@ -32,15 +34,16 @@ limit entry at the FVG → stop beyond the sweep, 3R target. Setups are graded
 ### Reading the dashboard
 
 * **HTF trend / Bigger HTF trend:** −100…+100 strength per timeframe (AGGRESSIVE ≥ 60).
+* **Buy-side / sell-side liquidity:** the nearest pools above and below price, their type (swing, equal/HTF, HTF/strong) and distance in ATR.
 * **Weighted trend → trade:** the side to trade (bigger HTF 60%, nearer 40%) with a weak / healthy / extended tag. **NONE:** stand aside.
 * **Setup state:** waiting for sweep → swept, waiting for MSS → MSS, waiting for FVG → limit order live → in trade.
 * **Scorecard:** trades, win rate, profit factor and net expectancy of the engine on the current symbol and timeframe. If it's negative where you trade, don't trade it there.
 
 ### Honest performance summary
 
-Out-of-sample across 36 Hyperliquid perps and 5 timeframes, the default
-(weighted HTF trend filter) made **+0.17R per trade net (90% CI +0.01…+0.32)**,
-about a 29% win rate at 3R. In-sample it made +0.05R. The raw ICT model
-without the trend filter loses slightly after fees. The edge is modest and
-depends on the market regime: shorts carried the downtrend sample, and longs
-lost. Details and caveats are in `research/RESULTS.md`.
+Out-of-sample across 36 Hyperliquid perps and 5 timeframes, the defaults
+(weighted HTF trend filter + nearest-liquidity target) made **+0.18R per trade
+net (90% CI +0.00…+0.36)**, about a 32% win rate. In-sample they made +0.05R.
+The raw ICT model loses slightly after fees. The edge is modest and depends on
+the market regime: shorts carried the downtrend sample, and longs lost. Details
+and caveats are in `research/RESULTS.md`.

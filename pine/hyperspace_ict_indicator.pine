@@ -14,7 +14,13 @@ pivotLen   = input.int(3, "Swing strength (pivot bars)", minval = 1, maxval = 10
 dispMult   = input.float(1.6, "Displacement: min body (x ATR)", minval = 0.1, step = 0.1, group = GE, tooltip = "The move that breaks structure must contain a candle whose body is at least this many ATRs. Filters weak, non-institutional breaks.")
 minFvgAtr  = input.float(0.10, "Min FVG size (x ATR)", minval = 0.0, step = 0.05, group = GE)
 entryMode  = input.string("FVG edge (first touch)", "Entry", options = ["FVG edge (first touch)", "FVG CE (50%)"], group = GE)
-rr         = input.float(3.0, "Reward : risk", minval = 0.5, step = 0.25, group = GE)
+GL = "Targets (resting liquidity)"
+targetMode = input.string("Liquidity: nearest pool", "Target", options = ["Liquidity: nearest pool", "Liquidity: strong pool", "Liquidity: scale out", "Fixed R"], group = GL, tooltip = "Liquidity targets aim at the opposing resting orders: buy-side liquidity (stops above swing highs) for longs, sell-side liquidity (stops below swing lows) for shorts. Pools = unswept swings, equal highs/lows (merged, stronger) and HTF levels (previous HTF bar high/low, HTF range high/low, bigger-HTF levels). Nearest pool: first pool at least Min R away. Strong pool: first equal-highs/lows or HTF pool. Scale out: half at the first pool, stop to breakeven, rest at the next strong pool. A setup with no pool in range is skipped.")
+minRR      = input.float(2.0, "Min R to a liquidity target", minval = 0.5, step = 0.25, group = GL)
+maxRR      = input.float(8.0, "Ignore pools beyond (R)", minval = 1.0, step = 0.5, group = GL)
+tp1MinRR   = input.float(1.0, "Scale out: min R for first partial", minval = 0.25, step = 0.25, group = GL)
+eqTolAtr   = input.float(0.25, "Equal highs/lows tolerance (x ATR)", minval = 0.0, step = 0.05, group = GL)
+rr         = input.float(3.0, "Fixed R target", minval = 0.5, step = 0.25, group = GL)
 stopBufAtr = input.float(0.10, "Stop buffer beyond sweep (x ATR)", minval = 0.0, step = 0.05, group = GE)
 minRiskAtr = input.float(0.30, "Min risk (x ATR)", minval = 0.0, step = 0.05, group = GE)
 maxRiskAtr = input.float(4.0, "Max risk (x ATR)", minval = 0.5, step = 0.25, group = GE)
@@ -174,6 +180,7 @@ var float oEntry = na
 var float oStop  = na
 var float oTgt   = na
 var float oCost  = na
+var float oTp2   = na
 var int   oScore = na
 var float oTrend = na
 var int   pSide = 0
@@ -182,6 +189,12 @@ var float pEntry = na
 var float pStop  = na
 var float pTgt   = na
 var float pCost  = na
+var float pTp2   = na
+var float pRisk  = na
+var float pCurStop = na
+var float pFrac  = 1.0
+var bool  pTp1Done = false
+var float pReal  = 0.0
 
 // scorecard
 var int   nTrades = 0
@@ -210,6 +223,8 @@ bool evMssS  = false
 float sigEntry = na
 float sigStop  = na
 float sigTgt   = na
+float sigTp2   = na
+bool  evTp1    = false
 int   sigScore = na
 float sigTrend = na
 
@@ -219,13 +234,29 @@ float closedR2 = na   // trade filled AND stopped this bar
 ready = not na(atr)
 
 // ---------------------------------------------------------------- position
+// stop is checked first (conservative when a bar touches both stop and target)
 if ready and pSide != 0 and bar_index > pFill
-    hitS = pSide == 1 ? low <= pStop : high >= pStop
-    hitT = pSide == 1 ? high >= pTgt : low <= pTgt
-    if hitS or hitT
-        closedR1 := (hitS ? -1.0 : rr) - pCost
-        evWin  := not hitS
-        evLoss := hitS
+    bool done = false
+    if pSide == 1 ? low <= pCurStop : high >= pCurStop
+        pReal += pFrac * pSide * (pCurStop - pEntry) / pRisk
+        done := true
+    else
+        tgt = pTp1Done ? pTp2 : pTgt
+        if pSide == 1 ? high >= tgt : low <= tgt
+            if not pTp1Done and not na(pTp2)
+                // partial at the first pool, runner to the next strong pool, stop to breakeven
+                pReal += 0.5 * pSide * (pTgt - pEntry) / pRisk
+                pFrac := 0.5
+                pTp1Done := true
+                pCurStop := pEntry
+                evTp1 := true
+            else
+                pReal += pFrac * pSide * (tgt - pEntry) / pRisk
+                done := true
+    if done
+        closedR1 := pReal - pCost
+        evWin  := closedR1 > 0
+        evLoss := closedR1 <= 0
         pSide := 0
 
 // ---------------------------------------------------------------- pending order
@@ -239,6 +270,12 @@ if ready and oSide != 0 and bar_index > oBar
         pStop := oStop
         pTgt := oTgt
         pCost := oCost
+        pTp2 := oTp2
+        pRisk := math.abs(oEntry - oStop)
+        pCurStop := oStop
+        pFrac := 1.0
+        pTp1Done := false
+        pReal := 0.0
         oSide := 0
         evFill := true
         stopNow = pSide == 1 ? low <= pStop : high >= pStop
@@ -341,6 +378,80 @@ if ready
                 else
                     evSweepS := true
 
+// ---------------------------------------------------------------- liquidity targets
+// Opposing resting liquidity beyond `entry`, nearest first.
+// Long  -> buy-side liquidity above (stops of shorts above swing highs)
+// Short -> sell-side liquidity below (stops of longs below swing lows)
+// strength: swing 1, previous HTF bar extreme 2, HTF range extreme / bigger-HTF level 3,
+// +1 for every extra level merged within the equal-highs/lows tolerance.
+f_pools(int side, float entry, float tol) =>
+    float[] px = array.new_float()
+    int[] st = array.new_int()
+    src = side == 1 ? liqH : liqL
+    for x in src
+        if side == 1 ? x > entry : x < entry
+            array.push(px, x)
+            array.push(st, 1)
+    lv = side == 1 ? array.from(hPrevH, hRH, h2PrevH, h2RH) : array.from(hPrevL, hRL, h2PrevL, h2RL)
+    sv = array.from(2, 3, 3, 3)
+    for j = 0 to 3
+        x = array.get(lv, j)
+        if (j < 2 or has2) and not na(x) and (side == 1 ? x > entry : x < entry)
+            array.push(px, x)
+            array.push(st, array.get(sv, j))
+    float[] cPx = array.new_float()
+    int[] cMax = array.new_int()
+    int[] cN = array.new_int()
+    if array.size(px) > 0
+        float[] dist = array.new_float()
+        for x in px
+            array.push(dist, math.abs(x - entry))
+        for ii in array.sort_indices(dist, order.ascending)
+            x = array.get(px, ii)
+            sx = array.get(st, ii)
+            n = array.size(cPx)
+            if n > 0 and math.abs(x - array.get(cPx, n - 1)) <= tol
+                // equal highs / lows: stops rest beyond the far edge of the cluster
+                array.set(cPx, n - 1, side == 1 ? math.max(array.get(cPx, n - 1), x) : math.min(array.get(cPx, n - 1), x))
+                array.set(cMax, n - 1, math.max(array.get(cMax, n - 1), sx))
+                array.set(cN, n - 1, array.get(cN, n - 1) + 1)
+            else
+                array.push(cPx, x)
+                array.push(cMax, sx)
+                array.push(cN, 1)
+    int[] cSt = array.new_int()
+    for [j, x] in cPx
+        array.push(cSt, array.get(cMax, j) + array.get(cN, j) - 1)
+    [cPx, cSt]
+
+f_pick(int side, float entry, float risk, float[] cPx, int[] cSt) =>
+    float tp1 = na
+    float tp2 = na
+    if targetMode == "Fixed R"
+        tp1 := entry + side * rr * risk
+    else
+        for [j, x] in cPx
+            r = side * (x - entry) / risk
+            sx = array.get(cSt, j)
+            if r <= maxRR
+                if targetMode == "Liquidity: nearest pool"
+                    if na(tp1) and r >= minRR
+                        tp1 := x
+                else if targetMode == "Liquidity: strong pool"
+                    if na(tp1) and r >= minRR and sx >= 2
+                        tp1 := x
+                else
+                    if na(tp1)
+                        if r >= tp1MinRR
+                            tp1 := x
+                    else if na(tp2) and sx >= 2 and r >= math.max(minRR, side * (tp1 - entry) / risk)
+                        tp2 := x
+        if targetMode == "Liquidity: scale out" and not na(tp1) and na(tp2) and side * (tp1 - entry) / risk < minRR
+            tp1 := na
+    [tp1, tp2]
+
+f_strTag(int s) => s >= 3 ? "HTF/strong" : s == 2 ? "equal/HTF" : "swing"
+
 // ---------------------------------------------------------------- MSS -> FVG -> order
 if ready
     for k = 0 to 1
@@ -407,19 +518,23 @@ if ready
                     trendAl = side * htfTrend
                     trendOk = trendMode == "HTF trend score" ? trendAl >= minTrend and trendAl != 0 : trendMode == "Both HTF biases agree" ? biasOk and bias2Ok : true
                     sc = (biasOk ? 30 : 0) + (pdOk ? 20 : 0) + (array.get(sExtSw, k) ? 15 : 0) + (array.get(sDisp, k) >= 2.0 ? 15 : 0) + (useKZ ? (array.get(sKz, k) == "London" or array.get(sKz, k) == "NY AM" ? 20 : 0) : (ote ? 20 : 0))
-                    pass = okRisk and okPx and trendOk and (not reqPD or pdOk) and sc >= minScore
+                    [cPx, cSt] = f_pools(side, entry, eqTolAtr * atr)
+                    [tp1, tp2] = f_pick(side, entry, math.max(risk, syminfo.mintick), cPx, cSt)
+                    pass = okRisk and okPx and trendOk and (not reqPD or pdOk) and sc >= minScore and not na(tp1)
                     if pass and oSide == 0 and pSide == 0
                         oSide := side
                         oBar := bar_index
                         oEntry := entry
                         oStop := stop
-                        oTgt := entry + side * rr * risk
+                        oTgt := tp1
+                        oTp2 := tp2
                         oCost := costPct / 100 * entry / risk
                         oScore := sc
                         oTrend := trendAl
                         sigEntry := entry
                         sigStop := stop
                         sigTgt := oTgt
+                        sigTp2 := tp2
                         sigScore := sc
                         sigTrend := trendAl
                         if side == 1
@@ -433,6 +548,8 @@ if ready
                             line.new(bar_index, entry, bar_index + fillBars, entry, color = c, width = 2)
                             line.new(bar_index, stop, bar_index + fillBars, stop, color = colBear, style = line.style_dashed)
                             line.new(bar_index, oTgt, bar_index + fillBars, oTgt, color = colBull, style = line.style_dashed)
+                            if not na(tp2)
+                                line.new(bar_index, tp2, bar_index + fillBars, tp2, color = colBull, style = line.style_dotted, width = 2)
 
 // ============================================================================
 // VISUALS
@@ -448,11 +565,14 @@ plotshape(showSweep and evSweepS, "Buy-side sweep", shape.xcross, location.above
 plotshape(showSweep and evMssL, "Bullish MSS", shape.triangleup, location.belowbar, color.new(colBull, 50), size = size.tiny, text = "MSS")
 plotshape(showSweep and evMssS, "Bearish MSS", shape.triangledown, location.abovebar, color.new(colBear, 50), size = size.tiny, text = "MSS")
 
+f_rTxt(float px) => str.tostring(px, format.mintick) + " (" + str.tostring(math.abs(px - sigEntry) / math.abs(sigEntry - sigStop), "#.#") + "R)"
+f_tpTxt() => "\nTP " + f_rTxt(sigTgt) + (na(sigTp2) ? "" : " ½\nTP2 " + f_rTxt(sigTp2))
 
 if evLong
-    label.new(bar_index, low, "LONG " + f_tgrade(sigTrend) + " · " + f_ttag(sigTrend) + " trend " + str.tostring(sigTrend, "+#;-#") + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + "\nTP " + str.tostring(sigTgt, format.mintick), style = label.style_label_up, color = colBull, textcolor = color.white, size = size.small)
+    label.new(bar_index, low, "LONG " + f_tgrade(sigTrend) + " · " + f_ttag(sigTrend) + " trend " + str.tostring(sigTrend, "+#;-#") + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + f_tpTxt(), style = label.style_label_up, color = colBull, textcolor = color.white, size = size.small)
 if evShort
-    label.new(bar_index, high, "SHORT " + f_tgrade(sigTrend) + " · " + f_ttag(sigTrend) + " trend " + str.tostring(sigTrend, "+#;-#") + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + "\nTP " + str.tostring(sigTgt, format.mintick), style = label.style_label_down, color = colBear, textcolor = color.white, size = size.small)
+    label.new(bar_index, high, "SHORT " + f_tgrade(sigTrend) + " · " + f_ttag(sigTrend) + " trend " + str.tostring(sigTrend, "+#;-#") + "\nE " + str.tostring(sigEntry, format.mintick) + "\nSL " + str.tostring(sigStop, format.mintick) + f_tpTxt(), style = label.style_label_down, color = colBear, textcolor = color.white, size = size.small)
+plotshape(evTp1, "Partial taken, stop to breakeven", shape.circle, location.abovebar, colBull, size = size.tiny)
 plotshape(evWin, "Target hit", shape.diamond, location.abovebar, colBull, size = size.tiny)
 plotshape(evLoss, "Stop hit", shape.diamond, location.belowbar, colBear, size = size.tiny)
 
@@ -464,7 +584,7 @@ f_biasTxt(int b) => b == 1 ? "BULL" : b == -1 ? "BEAR" : "NEUTRAL"
 f_biasCol(int b) => b == 1 ? colBull : b == -1 ? colBear : color.gray
 f_trendTxt(float t) => na(t) ? "-" : (t > 60 ? "AGGRESSIVE BULL " : t > 0 ? "BULL " : t < -60 ? "AGGRESSIVE BEAR " : t < 0 ? "BEAR " : "NEUTRAL ") + str.tostring(t, "+#;-#")
 
-var table dash = table.new(f_pos(dashPos), 2, 12, bgcolor = color.new(#131722, 10), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 50), frame_width = 1)
+var table dash = table.new(f_pos(dashPos), 2, 13, bgcolor = color.new(#131722, 10), border_color = color.new(color.gray, 70), border_width = 1, frame_color = color.new(color.gray, 50), frame_width = 1)
 
 f_row(int r, string k, string v, color c) =>
     table.cell(dash, 0, r, k, text_color = color.new(color.white, 30), text_size = size.small, text_halign = text.align_left)
@@ -474,7 +594,7 @@ if showDash and barstate.islast
     favored = htfTrend > 0 ? 1 : htfTrend < 0 ? -1 : 0
     pdPct = na(hRH) or na(hRL) or hRH == hRL ? na : (close - hRL) / (hRH - hRL) * 100
     pdTxt = na(pdPct) ? "-" : (pdPct > 50 ? "PREMIUM " : "DISCOUNT ") + str.tostring(pdPct, "#") + "%"
-    state = pSide != 0 ? (pSide == 1 ? "IN LONG" : "IN SHORT") : oSide != 0 ? (oSide == 1 ? "LONG LIMIT @ " : "SHORT LIMIT @ ") + str.tostring(oEntry, format.mintick) : array.get(sMssB, 0) >= 0 or array.get(sMssB, 1) >= 0 ? "MSS - waiting FVG" : array.get(sBar, 0) >= 0 ? "SSL swept - wait MSS up" : array.get(sBar, 1) >= 0 ? "BSL swept - wait MSS down" : "Waiting for sweep"
+    state = pSide != 0 ? (pSide == 1 ? "IN LONG" : "IN SHORT") + (pTp1Done ? " (½ off, BE)" : "") : oSide != 0 ? (oSide == 1 ? "LONG LIMIT @ " : "SHORT LIMIT @ ") + str.tostring(oEntry, format.mintick) : array.get(sMssB, 0) >= 0 or array.get(sMssB, 1) >= 0 ? "MSS - waiting FVG" : array.get(sBar, 0) >= 0 ? "SSL swept - wait MSS up" : array.get(sBar, 1) >= 0 ? "BSL swept - wait MSS down" : "Waiting for sweep"
     wr = nTrades > 0 ? nWins * 100.0 / nTrades : na
     pf = grossL > 0 ? grossW / grossL : na
     table.cell(dash, 0, 0, "HyperSpace ICT", text_color = color.white, text_size = size.normal)
@@ -483,13 +603,16 @@ if showDash and barstate.islast
     f_row(2, "Bigger HTF trend (" + htf2 + ")", has2 ? f_trendTxt(hTrend2) : "n/a", f_biasCol(hBias2))
     f_row(3, "Weighted trend → trade", favored == 0 ? "NONE - stand aside" : (favored == 1 ? "LONGS " : "SHORTS ") + str.tostring(htfTrend, "+#;-#") + " (" + f_ttag(htfTrend) + ")", f_biasCol(favored))
     f_row(4, "HTF dealing range", pdTxt, na(pdPct) ? color.gray : pdPct > 50 ? colBear : colBull)
-    f_row(5, "Draw on liquidity", hBias == 1 ? "BSL " + str.tostring(hPrevH, format.mintick) : hBias == -1 ? "SSL " + str.tostring(hPrevL, format.mintick) : "-", f_biasCol(hBias))
-    f_row(6, "Killzone", useKZ ? kzName : "n/a (swing TF)", kzPrime ? color.yellow : color.gray)
-    f_row(7, "Setup state", state, color.white)
-    f_row(8, "Last signal", lastSig, color.white)
-    f_row(9, "Trades (this chart)", str.tostring(nTrades), color.white)
-    f_row(10, "Win rate / PF", na(wr) ? "-" : str.tostring(wr, "#") + "% / " + (na(pf) ? "-" : str.tostring(pf, "#.##")), na(pf) ? color.gray : pf >= 1 ? colBull : colBear)
-    f_row(11, "Expectancy (net)", nTrades > 0 ? str.tostring(sumR / nTrades, "+#.##;-#.##") + " R  (" + str.tostring(sumR, "+#.#;-#.#") + " R)" : "-", sumR >= 0 ? colBull : colBear)
+    [bPx, bSt] = f_pools(1, close, eqTolAtr * atr)
+    [sPx, sSt] = f_pools(-1, close, eqTolAtr * atr)
+    f_row(5, "Buy-side liquidity above", array.size(bPx) > 0 ? str.tostring(array.get(bPx, 0), format.mintick) + " " + f_strTag(array.get(bSt, 0)) + " (" + str.tostring((array.get(bPx, 0) - close) / atr, "#.#") + " ATR)" : "-", colBull)
+    f_row(6, "Sell-side liquidity below", array.size(sPx) > 0 ? str.tostring(array.get(sPx, 0), format.mintick) + " " + f_strTag(array.get(sSt, 0)) + " (" + str.tostring((close - array.get(sPx, 0)) / atr, "#.#") + " ATR)" : "-", colBear)
+    f_row(7, "Killzone", useKZ ? kzName : "n/a (swing TF)", kzPrime ? color.yellow : color.gray)
+    f_row(8, "Setup state", state, color.white)
+    f_row(9, "Last signal", lastSig, color.white)
+    f_row(10, "Trades (this chart)", str.tostring(nTrades), color.white)
+    f_row(11, "Win rate / PF", na(wr) ? "-" : str.tostring(wr, "#") + "% / " + (na(pf) ? "-" : str.tostring(pf, "#.##")), na(pf) ? color.gray : pf >= 1 ? colBull : colBear)
+    f_row(12, "Expectancy (net)", nTrades > 0 ? str.tostring(sumR / nTrades, "+#.##;-#.##") + " R  (" + str.tostring(sumR, "+#.#;-#.#") + " R)" : "-", sumR >= 0 ? colBull : colBear)
 
 // ============================================================================
 // ALERTS
@@ -497,6 +620,7 @@ if showDash and barstate.islast
 alertcondition(evLong, "HS-ICT Long setup", "HS-ICT LONG limit on {{ticker}} {{interval}}")
 alertcondition(evShort, "HS-ICT Short setup", "HS-ICT SHORT limit on {{ticker}} {{interval}}")
 alertcondition(evFill, "HS-ICT Entry filled", "HS-ICT entry filled on {{ticker}} {{interval}}")
+alertcondition(evTp1, "HS-ICT Partial taken", "HS-ICT first liquidity target hit, stop to breakeven on {{ticker}} {{interval}}")
 alertcondition(evWin or evLoss, "HS-ICT Trade closed", "HS-ICT trade closed on {{ticker}} {{interval}}")
 if evLong or evShort
-    alert('{"src":"HS-ICT","symbol":"' + syminfo.ticker + '","tf":"' + timeframe.period + '","side":"' + (evLong ? "long" : "short") + '","type":"limit","entry":' + str.tostring(sigEntry) + ',"stop":' + str.tostring(sigStop) + ',"target":' + str.tostring(sigTgt) + ',"grade":"' + f_tgrade(sigTrend) + '","htf_trend":' + str.tostring(sigTrend, "#") + ',"checklist":' + str.tostring(sigScore) + ',"expire_bars":' + str.tostring(fillBars) + '}', alert.freq_once_per_bar_close)
+    alert('{"src":"HS-ICT","symbol":"' + syminfo.ticker + '","tf":"' + timeframe.period + '","side":"' + (evLong ? "long" : "short") + '","type":"limit","entry":' + str.tostring(sigEntry) + ',"stop":' + str.tostring(sigStop) + ',"target":' + str.tostring(sigTgt) + ',"target2":' + (na(sigTp2) ? "null" : str.tostring(sigTp2)) + ',"target_mode":"' + targetMode + '","grade":"' + f_tgrade(sigTrend) + '","htf_trend":' + str.tostring(sigTrend, "#") + ',"checklist":' + str.tostring(sigScore) + ',"expire_bars":' + str.tostring(fillBars) + '}', alert.freq_once_per_bar_close)
