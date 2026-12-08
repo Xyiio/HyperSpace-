@@ -112,28 +112,54 @@ def pivots(h, l, n):
 
 
 # --------------------------------------------------------------------------
-def htf_context(hdf: pd.DataFrame, piv: int = 2) -> pd.DataFrame:
+def htf_context(hdf: pd.DataFrame, piv: int = 2, mom_len: int = 3) -> pd.DataFrame:
     """Per HTF bar (evaluated at its close): structural bias, dealing range,
-    and the bar's own high/low (previous-bar liquidity for the next bar)."""
+    the bar's own high/low (previous-bar liquidity for the next bar), and a
+    TREND STRENGTH score in [-100, 100]:
+
+        40%  structure direction (last break of structure)
+        20%  aggressiveness: consecutive BOS in that direction (capped at 3)
+        20%  momentum: close change over `mom_len` bars in ATR units
+        20%  position inside the dealing range (near highs = bullish)
+    """
     h, l, c = hdf.h.values, hdf.l.values, hdf.c.values
+    n = len(c)
     ph, pl = pivots(h, l, piv)
-    bias = np.zeros(len(c))
+    a = atr(h, l, c, 14)
+    bias = np.zeros(n)
+    streak = np.zeros(n)
     last_h = last_l = np.nan
+    h_used = l_used = True
     b = 0
-    for i in range(len(c)):
+    st = 0
+    for i in range(n):
         if not math.isnan(ph[i]):
-            last_h = ph[i]
+            last_h, h_used = ph[i], False
         if not math.isnan(pl[i]):
-            last_l = pl[i]
+            last_l, l_used = pl[i], False
         if not math.isnan(last_h) and c[i] > last_h:
+            if not h_used:
+                st = st + 1 if b == 1 else 1
+                h_used = True
             b = 1
         elif not math.isnan(last_l) and c[i] < last_l:
+            if not l_used:
+                st = st + 1 if b == -1 else 1
+                l_used = True
             b = -1
         bias[i] = b
-    # dealing range = last confirmed swing high / low
+        streak[i] = st if b != 0 else 0
     rng_h = pd.Series(ph).ffill().values
     rng_l = pd.Series(pl).ffill().values
-    return pd.DataFrame(dict(t=hdf.t.values, bias=bias, rh=rng_h, rl=rng_l, ph=h, pl=l))
+    mom = np.full(n, np.nan)
+    mom[mom_len:] = (c[mom_len:] - c[:-mom_len]) / (a[mom_len:] * math.sqrt(mom_len))
+    mom = np.clip(np.nan_to_num(mom), -1, 1)
+    width = rng_h - rng_l
+    pos = np.where(width > 0, (c - rng_l) / np.where(width > 0, width, 1) * 2 - 1, 0)
+    pos = np.clip(np.nan_to_num(pos), -1, 1)
+    trend = 100 * np.clip(0.4 * bias + 0.2 * bias * np.minimum(streak, 3) / 3 + 0.2 * mom + 0.2 * pos, -1, 1)
+    return pd.DataFrame(dict(t=hdf.t.values, bias=bias, rh=rng_h, rl=rng_l, ph=h, pl=l,
+                             streak=streak, mom=mom, pos=pos, trend=trend))
 
 
 def map_htf(ltf_t: np.ndarray, ctx: pd.DataFrame) -> pd.DataFrame:
@@ -174,8 +200,10 @@ class Params:
     rr: float = 3.0
     min_risk_atr: float = 0.30
     max_risk_atr: float = 4.0
-    require_bias: bool = True    # HTF structure must agree
-    require_bias2: bool = True   # the HTF's own HTF must agree too (top-down)
+    require_bias: bool = False   # legacy filter: HTF structure must agree
+    require_bias2: bool = False  # legacy filter: the HTF's own HTF must agree too
+    w_big: float = 0.6           # weight of the bigger HTF in the aligned trend score
+    min_trend: float = 0.0       # minimum aligned HTF trend strength (-100..100); -999 = off
     require_pd: bool = False     # require HTF premium/discount alignment
     require_kz: bool = False     # intraday: only arm setups inside London / NY AM
     min_score: int = 0
@@ -224,10 +252,14 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
     use_kz = ad["use_killzones"]
     H = map_htf(t, htf_context(hdf))
     hb, hrh, hrl, hph, hpl = (H[k].values for k in ("bias", "rh", "rl", "ph", "pl"))
+    ht1 = np.nan_to_num(H["trend"].values)
     hb2 = np.zeros(N)
+    ht2 = np.zeros(N)
     has2 = hdf2 is not None
     if has2:
-        hb2 = map_htf(t, htf_context(hdf2)).bias.values
+        H2 = map_htf(t, htf_context(hdf2))
+        hb2 = H2.bias.values
+        ht2 = np.nan_to_num(H2.trend.values)
 
     highs: list[list] = []  # [price, bar]
     lows: list[list] = []
@@ -375,6 +407,9 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
             f = dict(
                 bias_ok=(hb[i] == side),
                 bias2_ok=(hb2[i] == side) or not has2,
+                t1=side * ht1[i],                       # HTF trend strength in trade direction
+                t2=side * ht2[i] if has2 else np.nan,   # 2nd (bigger) HTF
+                trend_al=side * (p.w_big * ht2[i] + (1 - p.w_big) * ht1[i]) if has2 else side * ht1[i],
                 pd_ok=(not math.isnan(eq)) and ((entry < eq) if side == 1 else (entry > eq)),
                 ext_sweep=s["ext_sweep"],
                 strong_disp=s["disp"] >= 2.0,
@@ -385,6 +420,8 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
             if p.require_bias and not f["bias_ok"]:
                 continue
             if p.require_bias2 and not f["bias2_ok"]:
+                continue
+            if p.min_trend > -999 and (f["trend_al"] < p.min_trend or f["trend_al"] == 0):
                 continue
             if p.require_pd and not f["pd_ok"]:
                 continue

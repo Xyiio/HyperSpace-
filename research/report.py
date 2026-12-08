@@ -30,13 +30,28 @@ if __name__ == "__main__":
             print(f"{tf:4s} {seg:3s} n={len(g):4d} exp={g.r.mean():+.3f}  CI[{lo:+.3f},{hi:+.3f}]  P(>0)={p:.2f}")
     print("\nby side:")
     print(df.pivot_table(index="side", columns="oos", values="r", aggfunc=["count", "mean"]).round(3))
-    print("\nby score grade (all data):")
-    df["grade"] = pd.cut(df.score, [-1, 49, 64, 79, 100], labels=["C", "B", "A", "A+"])
-    print(df.groupby("grade", observed=True).r.agg(["count", "mean", lambda s: (s > 0).mean()]).round(3))
+    print("\nby HTF-trend grade of the taken trades:")
+    df["grade"] = pd.cut(df.trend_al, [0, 30, 60, 101], labels=["B weak (0-30)", "A healthy (30-60)", "B extended (>60)"])
+    for seg, m in (("IS", ~df.oos), ("OOS", df.oos)):
+        print(seg, df[m].groupby("grade", observed=True).r.agg(["count", "mean"]).round(3).to_dict("index"))
+
+    nf = collect(Params(min_trend=-999))
+    print("\nNO trend filter: every setup graded by aligned HTF trend (bigger HTF weighted 60%)")
+    nf["grade"] = pd.cut(nf.trend_al, [-101, -30, 0, 30, 60, 101],
+                         labels=["C- strong counter", "C counter", "B weak with", "A healthy with", "B extended with"])
+    for seg, m in (("IS", ~nf.oos), ("OOS", nf.oos)):
+        print(seg, nf[m].groupby("grade", observed=True).r.agg(["count", "mean"]).round(3).to_dict("index"))
+    t2 = nf.t2.fillna(nf.t1)
+    print("\nbigger vs nearer HTF disagreement (no trend filter):")
+    for nm, mm in (("both with", (nf.t1 > 0) & (t2 > 0)), ("bigger with, nearer against", (t2 > 0) & (nf.t1 <= 0)),
+                   ("bigger against, nearer with", (t2 <= 0) & (nf.t1 > 0)), ("both against", (nf.t1 <= 0) & (t2 <= 0))):
+        print(f"  {nm:28s} IS n={(mm & ~nf.oos).sum():4d} {nf[mm & ~nf.oos].r.mean():+.3f} | OOS n={(mm & nf.oos).sum():4d} {nf[mm & nf.oos].r.mean():+.3f}")
+    old = collect(Params(require_bias=True, require_bias2=True, min_trend=-999))
+    print(f"\nold filter (both biases agree): IS {old[~old.oos].r.mean():+.3f} (n={(~old.oos).sum()})  OOS {old[old.oos].r.mean():+.3f} (n={old.oos.sum()})")
     print("\nkillzone (intraday):")
     d = df[df.tf.isin(["5m", "15m"])]
     print(d.groupby(d.kz.fillna("-")).r.agg(["count", "mean"]).round(3))
-    raw = collect(Params(require_bias=False, require_bias2=False))
+    raw = collect(Params(min_trend=-999))
     print(f"\nraw model (no bias filters): n={len(raw)} exp={raw.r.mean():+.3f} win={(raw.r>0).mean():.3f}")
     print(f"filtered (defaults):        n={len(df)} exp={df.r.mean():+.3f} win={(df.r>0).mean():.3f}")
     gross = collect(Params(cost_pct=0))

@@ -21,8 +21,9 @@ maxRiskAtr = input.float(4.0, "Max risk (x ATR)", minval = 0.5, step = 0.25, gro
 costPct    = input.float(0.07, "Round-trip cost % (fees + slippage)", minval = 0.0, step = 0.01, group = GE, tooltip = "Used only by the on-chart scorecard so its R numbers are net of costs.")
 
 GF = "Noise filters"
-reqBias  = input.bool(true, "Require HTF bias alignment", group = GF)
-reqBias2 = input.bool(true, "Require 2nd HTF bias alignment (top-down)", group = GF)
+trendMode = input.string("HTF trend score", "Trend filter", options = ["HTF trend score", "Both HTF biases agree", "Off"], group = GF, tooltip = "HTF trend score (default): each higher timeframe gets a trend strength from -100 to +100 (structure 40%, consecutive BOS 20%, momentum 20%, position in range 20%). A setup is graded by the weighted trend in its direction, with the bigger timeframe weighted more. Setups below the minimum are dropped.")
+wBig     = input.float(0.6, "Weight of the bigger HTF", minval = 0.0, maxval = 1.0, step = 0.1, group = GF, tooltip = "The higher timeframe trend matters more: 0.6 means the 2nd (bigger) HTF counts 60% and the nearer HTF 40%.")
+minTrend = input.float(0.0, "Min aligned trend score", minval = -100, maxval = 100, step = 5, group = GF, tooltip = "0 = only trade in the direction of the weighted HTF trend. Below 0 also allows counter-trend setups (graded C).")
 reqPD    = input.bool(false, "Require HTF premium/discount", group = GF, tooltip = "Longs only below HTF equilibrium, shorts only above. Classic ICT, but it reduced expectancy in the crypto backtests, so it is off by default.")
 reqKZ    = input.bool(false, "Require killzone (intraday only)", group = GF)
 minScore = input.int(0, "Min confluence score", minval = 0, maxval = 100, step = 5, group = GF, tooltip = "Checklist score (bias 30, premium/discount 20, external sweep 15, strong displacement 15, killzone or OTE 20). It did not predict outcomes in the crypto backtest, so the default is 0.")
@@ -72,24 +73,52 @@ fillBars = armAuto ? (intraday ? 20 : 10) : fillManual
 // ============================================================================
 // HIGHER-TIMEFRAME CONTEXT  (previous closed HTF bar only -> no repainting)
 // ============================================================================
+// Trend strength (-100..100): 40% structure direction, 20% consecutive BOS
+// (aggressiveness, capped at 3), 20% momentum over 3 bars in ATR units,
+// 20% position inside the dealing range.
 f_htfCtx() =>
     ph = ta.pivothigh(high, 2, 2)
     pl = ta.pivotlow(low, 2, 2)
+    a = ta.atr(14)
     var float lastH = na
     var float lastL = na
+    var bool hUsed = true
+    var bool lUsed = true
     var int b = 0
+    var int st = 0
     if not na(ph)
         lastH := ph
+        hUsed := false
     if not na(pl)
         lastL := pl
+        lUsed := false
     if not na(lastH) and close > lastH
+        if not hUsed
+            st := b == 1 ? st + 1 : 1
+            hUsed := true
         b := 1
     else if not na(lastL) and close < lastL
+        if not lUsed
+            st := b == -1 ? st + 1 : 1
+            lUsed := true
         b := -1
-    [b[1], lastH[1], lastL[1], high[1], low[1]]
+    mom = na(a) or na(close[3]) ? 0.0 : math.max(-1.0, math.min(1.0, (close - close[3]) / (a * math.sqrt(3))))
+    w = lastH - lastL
+    pos = na(w) or w <= 0 ? 0.0 : math.max(-1.0, math.min(1.0, (close - lastL) / w * 2 - 1))
+    stc = b != 0 ? math.min(st, 3) : 0
+    tr = 100 * math.max(-1.0, math.min(1.0, 0.4 * b + 0.2 * b * stc / 3.0 + 0.2 * mom + 0.2 * pos))
+    [b[1], lastH[1], lastL[1], high[1], low[1], tr[1]]
 
-[hBias, hRH, hRL, hPrevH, hPrevL] = request.security(syminfo.tickerid, htf, f_htfCtx(), lookahead = barmerge.lookahead_on)
-[hBias2, h2RH, h2RL, h2PrevH, h2PrevL] = request.security(syminfo.tickerid, htf2, f_htfCtx(), lookahead = barmerge.lookahead_on)
+[hBias, hRH, hRL, hPrevH, hPrevL, hTrend] = request.security(syminfo.tickerid, htf, f_htfCtx(), lookahead = barmerge.lookahead_on)
+[hBias2, h2RH, h2RL, h2PrevH, h2PrevL, hTrend2] = request.security(syminfo.tickerid, htf2, f_htfCtx(), lookahead = barmerge.lookahead_on)
+// weighted HTF trend (+ = bullish); the bigger timeframe carries more weight
+htfTrend = has2 ? wBig * nz(hTrend2) + (1 - wBig) * nz(hTrend) : nz(hTrend)
+
+// Grade from the weighted HTF trend in the trade's direction:
+// A = with the trend, C = counter-trend. The tag (weak / healthy / extended)
+// describes strength; it did not reliably rank outcomes in the backtest.
+f_tgrade(float al) => al > 0 ? "A" : "C"
+f_ttag(float al) => math.abs(al) > 60 ? "extended" : math.abs(al) > 30 ? "healthy" : "weak"
 hEq = (hRH + hRL) / 2
 
 // ============================================================================
@@ -146,6 +175,7 @@ var float oStop  = na
 var float oTgt   = na
 var float oCost  = na
 var int   oScore = na
+var float oTrend = na
 var int   pSide = 0
 var int   pFill = na
 var float pEntry = na
@@ -181,6 +211,7 @@ float sigEntry = na
 float sigStop  = na
 float sigTgt   = na
 int   sigScore = na
+float sigTrend = na
 
 float closedR1 = na   // trade closed by stop/target this bar
 float closedR2 = na   // trade filled AND stopped this bar
@@ -373,8 +404,10 @@ if ready
                     biasOk = hBias == side
                     bias2Ok = not has2 or hBias2 == side
                     pdOk = not na(hEq) and (side == 1 ? entry < hEq : entry > hEq)
+                    trendAl = side * htfTrend
+                    trendOk = trendMode == "HTF trend score" ? trendAl >= minTrend and trendAl != 0 : trendMode == "Both HTF biases agree" ? biasOk and bias2Ok : true
                     sc = (biasOk ? 30 : 0) + (pdOk ? 20 : 0) + (array.get(sExtSw, k) ? 15 : 0) + (array.get(sDisp, k) >= 2.0 ? 15 : 0) + (useKZ ? (array.get(sKz, k) == "London" or array.get(sKz, k) == "NY AM" ? 20 : 0) : (ote ? 20 : 0))
-                    pass = okRisk and okPx and (not reqBias or biasOk) and (not reqBias2 or bias2Ok) and (not reqPD or pdOk) and sc >= minScore
+                    pass = okRisk and okPx and trendOk and (not reqPD or pdOk) and sc >= minScore
                     if pass and oSide == 0 and pSide == 0
                         oSide := side
                         oBar := bar_index
@@ -383,15 +416,17 @@ if ready
                         oTgt := entry + side * rr * risk
                         oCost := costPct / 100 * entry / risk
                         oScore := sc
+                        oTrend := trendAl
                         sigEntry := entry
                         sigStop := stop
                         sigTgt := oTgt
                         sigScore := sc
+                        sigTrend := trendAl
                         if side == 1
                             evLong := true
                         else
                             evShort := true
-                        lastSig := (side == 1 ? "LONG " : "SHORT ") + str.tostring(sc) + "/100"
+                        lastSig := (side == 1 ? "LONG " : "SHORT ") + f_tgrade(trendAl) + " (" + f_ttag(trendAl) + " trend " + str.tostring(trendAl, "+#;-#") + ")"
                         if showPlan
                             c = side == 1 ? colBull : colBear
                             box.new(bar_index - fOff - 2, fTop, bar_index + fillBars, fBot, border_color = color.new(c, 60), bgcolor = color.new(c, 85))
