@@ -62,6 +62,14 @@ export function WalletButton() {
             <a href={`#/wallet/${w.address.toLowerCase()}`} onClick={() => setOpen(false)}>
               My verified PnL
             </a>
+            {w.agentReady && (
+              <button
+                title="Deletes the key that signs your orders in this browser. To cancel it on Hyperliquid too, remove HyperSpace on its API page."
+                onClick={() => (w.forgetAgent(), setOpen(false))}
+              >
+                Remove trading key
+              </button>
+            )}
             <button onClick={() => (w.disconnect(), setOpen(false))}>Disconnect</button>
           </div>
         )}

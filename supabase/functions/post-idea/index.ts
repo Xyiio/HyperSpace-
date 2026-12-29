@@ -1,5 +1,6 @@
 // POST { message, signature } → stores a trade idea stamped with the author's live Hyperliquid state.
 import { admin, cors, hlInfo, json, verifyRequest } from '../_shared/verify.ts';
+import { ideaLevelError } from '../_shared/ideas.ts';
 import { validateIdea } from '../_shared/proof.ts';
 
 Deno.serve(async (req) => {
@@ -31,6 +32,8 @@ Deno.serve(async (req) => {
   ]);
   const mark = Number(mids[idea.coin]);
   if (!Number.isFinite(mark)) return json({ error: `Unknown market ${idea.coin}` }, 400);
+  const levels = ideaLevelError(idea, mark);
+  if (levels) return json({ error: levels }, 400);
   const position = state.assetPositions.find((a) => a.position.coin === idea.coin)?.position ?? null;
   const allTime = portfolio.find(([p]) => p === 'allTime')?.[1].pnlHistory ?? [];
   const snapshot = {

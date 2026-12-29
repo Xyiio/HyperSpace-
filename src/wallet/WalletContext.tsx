@@ -13,13 +13,15 @@ import { ExchangeClient, HttpTransport, InfoClient } from '@nktkas/hyperliquid';
 import { IS_TESTNET, NETWORK } from '../hl/network';
 import { BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP } from '../hl/order';
 import { listWallets, onWalletsChanged, type WalletInfo } from './eip1193';
-import { fetchLeadingVaults, fetchSubAccounts, type Market } from '../hl/api';
+import { fetchClearinghouse, fetchLeadingVaults, fetchSubAccounts, info, type Market } from '../hl/api';
 import type { AnyOrderWire, Grouping } from '../hl/orders';
 import { hlSocket } from '../hl/ws';
 import * as paperEngine from '../paper/engine';
 import type { PaperState } from '../paper/engine';
 
 export const AGENT_NAME = 'HyperSpace';
+/** The trading key stops working after this, so a stolen or forgotten one is not usable forever (Hyperliquid allows up to 180 days). */
+export const AGENT_DAYS = 30;
 const LAST_WALLET = 'hs.lastWallet';
 const agentKeyStorage = (user: string) => `hs.agent.${NETWORK}.${user.toLowerCase()}`;
 
@@ -104,6 +106,12 @@ interface WalletState {
   connect: (w: WalletInfo) => Promise<void>;
   disconnect: () => void;
   enableTrading: () => Promise<void>;
+  /** Deletes the trading key from this browser. Orders then need "Enable trading" again. */
+  forgetAgent: () => void;
+  /** Mid prices for a dex, read now (paper mode uses the live mids it already has). */
+  freshMids: (dex: string) => Promise<Record<string, number>>;
+  /** Signed size of the position held now in the account being traded. */
+  freshPosition: (m: Market) => Promise<number>;
   placeOrder: (order: OrderWire) => Promise<OrderResult>;
   /** Several orders in one signed request (brackets use `normalTpsl`, ladders `na`). */
   placeOrders: (orders: OrderWire[], grouping?: Grouping) => Promise<OrderResult[]>;
@@ -219,7 +227,12 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
   }, []);
 
   // Check whether this browser's agent key and the builder fee are approved for the connected account.
+  // Results for an account the wallet has since switched away from are dropped, so one account's
+  // key can never be used while another is on screen.
+  const addressRef = useRef(address);
+  addressRef.current = address;
   const refreshTrading = useCallback(async (user: `0x${string}`) => {
+    if (addressRef.current !== user) return;
     setChecking(true);
     try {
       const key = store.get(agentKeyStorage(user)) as `0x${string}` | null;
@@ -230,17 +243,19 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
         const agents = await infoClient.extraAgents({ user });
         ok = agents.some((a) => a.address.toLowerCase() === agentAddr && (a.validUntil === null || a.validUntil > Date.now()));
       }
+      if (addressRef.current !== user) return;
       setAgentReady(ok);
       if (BUILDER_ADDRESS) {
         const max = await infoClient.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` });
+        if (addressRef.current !== user) return;
         setBuilderReady(max >= BUILDER_FEE_TENTHS_BP);
       } else {
         setBuilderReady(true);
       }
     } catch (e) {
-      setError(`Could not check trading status: ${errorText(e)}`);
+      if (addressRef.current === user) setError(`Could not check trading status: ${errorText(e)}`);
     } finally {
-      setChecking(false);
+      if (addressRef.current === user) setChecking(false);
     }
   }, []);
 
@@ -320,12 +335,16 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
     return m ? { coin: m.name, maxLeverage: m.maxLeverage } : undefined;
   }, []);
 
-  // Live mids drive paper fills while paper mode is on.
+  // Live mids drive paper fills while paper mode is on. The engine only stores prices for coins it
+  // holds, so new orders are given the newest ones (paperNow) rather than those from page load.
+  const latestRef = useRef<Record<string, number>>({});
+  const paperNow = () => ({ ...paperRef.current, mids: { ...paperRef.current.mids, ...latestRef.current } });
   const dexKey = useMemo(() => [...new Set(markets.map((m) => m.dex))].sort().join(','), [markets]);
   useEffect(() => {
     if (!paper) return;
     const dexes = dexKey.split(',');
     const latest: Record<string, number> = {};
+    latestRef.current = latest;
     for (const m of marketsRef.current) {
       const mid = Number(m.ctx.midPx ?? m.ctx.markPx);
       if (mid) latest[m.name] = mid;
@@ -362,8 +381,9 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
       const main = new ExchangeClient({ transport, wallet: walletClient as never });
       if (!agentReady) {
         const key = generatePrivateKey();
-        await main.approveAgent({ agentAddress: privateKeyToAccount(key).address, agentName: AGENT_NAME });
+        await main.approveAgent({ agentAddress: privateKeyToAccount(key).address, agentName: `${AGENT_NAME} valid_until ${Date.now() + AGENT_DAYS * 86_400_000}` });
         store.set(agentKeyStorage(address), key);
+        if (addressRef.current !== address) return; // the wallet switched accounts while signing
         setAgentKey(key);
       }
       if (BUILDER_ADDRESS && !builderReady) {
@@ -380,10 +400,36 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
     }
   }, [walletClient, address, agentReady, builderReady, refreshTrading]);
 
+  const forgetAgent = useCallback(() => {
+    if (!address) return;
+    store.set(agentKeyStorage(address), null);
+    setAgentKey(null);
+    setAgentReady(false);
+  }, [address]);
+
+  const freshMids = useCallback(
+    async (dex: string): Promise<Record<string, number>> => {
+      if (paper) return paperNow().mids;
+      const m = await info<Record<string, string> | null>({ type: 'allMids', dex }, AbortSignal.timeout(5000));
+      return Object.fromEntries(Object.entries(m ?? {}).map(([k, v]) => [k, Number(v)]));
+    },
+    [paper],
+  );
+
+  const freshPosition = useCallback(
+    async (m: Market): Promise<number> => {
+      if (paper) return paperEngine.positionsView(paperRef.current).find((p) => p.coin === m.name)?.szi ?? 0;
+      if (!tradeAccount) return 0;
+      const s = await fetchClearinghouse(tradeAccount, AbortSignal.timeout(5000), m.dex);
+      return Number(s.assetPositions.find((a) => a.position.coin === m.name)?.position.szi ?? 0);
+    },
+    [paper, tradeAccount],
+  );
+
   const placeOrders = useCallback(
     async (orders: OrderWire[], grouping: Grouping = 'na'): Promise<OrderResult[]> => {
       if (paper) {
-        const { state, results } = paperEngine.place(paperRef.current, orders, grouping, coinByAsset);
+        const { state, results } = paperEngine.place(paperNow(), orders, grouping, coinByAsset);
         savePaper(state);
         setRevision((r) => r + 1);
         return results;
@@ -454,7 +500,7 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
   const twapOrder = useCallback(
     async (t: TwapInput): Promise<TwapResult> => {
       if (paper) {
-        const { state, result } = paperEngine.startTwap(paperRef.current, t, coinByAsset);
+        const { state, result } = paperEngine.startTwap(paperNow(), t, coinByAsset);
         savePaper(state);
         setRevision((r) => r + 1);
         return result;
@@ -512,6 +558,9 @@ export function WalletProvider({ children, markets }: { children: ReactNode; mar
     connect: (w) => connect(w),
     disconnect,
     enableTrading,
+    forgetAgent,
+    freshMids,
+    freshPosition,
     placeOrder,
     placeOrders,
     cancelOrder,

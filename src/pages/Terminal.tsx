@@ -19,10 +19,9 @@ import type { LiqStats } from '../hl/liqmap';
 import { MarketBar } from '../components/MarketBar';
 import { fmtCompact, fmtUsd, shortAddr } from '../hl/stats';
 import { IS_TESTNET } from '../hl/network';
-import { useWallet } from '../wallet/WalletContext';
+import { errorText, useWallet } from '../wallet/WalletContext';
 import { useAccount } from '../wallet/useAccount';
 import { cancelAll, closePosition, isTpsl, linePrice, marketOrder, moveOrder, reversePosition, tpslKind } from '../wallet/actions';
-import { floorSize } from '../hl/orders';
 import { addAlert } from '../alerts/store';
 import { notify } from '../alerts/notify';
 import { decodeSnapshot, encodeSnapshot, snapshotUrl, type Snapshot } from '../hl/snapshot';
@@ -231,17 +230,17 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { hotkeys: h, account: acc, market: m, markets: ms, w: wl } = hk.current;
-      if (!h.enabled || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      // Holding a key repeats it; each press sends at most one order.
+      if (!h.enabled || e.repeat || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       const el = e.target as HTMLElement;
       const typing = el?.tagName === 'TEXTAREA' || el?.tagName === 'SELECT' || el?.isContentEditable || (el?.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type));
       if (typing) return;
       if (!wl.tradingReady) return say('Hotkeys: enable trading or turn on paper trading first.');
       const k = e.key.toUpperCase();
       const pos = acc?.positions.find((p) => p.coin === m.name);
-      const sz = floorSize(h.usd / Number(m.ctx.markPx), m.szDecimals);
       const act: Record<string, (() => Promise<string>) | undefined> = {
-        B: () => marketOrder(wl, m, true, sz),
-        S: () => marketOrder(wl, m, false, sz),
+        B: () => marketOrder(wl, m, true, h.usd),
+        S: () => marketOrder(wl, m, false, h.usd),
         C: pos ? () => closePosition(wl, ms, pos) : async () => `No ${m.name} position to close.`,
         R: pos ? () => reversePosition(wl, ms, pos) : async () => `No ${m.name} position to reverse.`,
         X: () => cancelAll(wl, ms, (acc?.orders ?? []).filter((o) => o.coin === m.name)),
@@ -249,8 +248,7 @@ export function Terminal({ markets, coin, overlay, vs, snap, onRoute }: Props) {
       const f = act[k];
       if (!f) return;
       e.preventDefault();
-      if ((k === 'B' || k === 'S') && sz * Number(m.ctx.markPx) < 10) return say('Hotkey size is below the $10 minimum.');
-      void f().then((t) => say(`⌨ ${t}`));
+      void f().then((t) => say(`⌨ ${t}`), (err) => say(`⌨ ${errorText(err)}`));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

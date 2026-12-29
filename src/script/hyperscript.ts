@@ -2,8 +2,8 @@
 //
 // A small, safe, vectorised language. Scripts never touch JavaScript: they are parsed into a tree
 // and evaluated here over whole price series at once, so a marketplace script cannot read your
-// wallet, the page or the network. There are no loops, so running time is bounded by the script
-// length times the number of bars.
+// wallet, the page or the network. There are no loops, and every operation is charged against a work
+// budget, so a script written to be slow is stopped instead of freezing the chart.
 //
 //   indicator("EMA cross", overlay = true)
 //   fastLen = input("Fast length", 9)
@@ -65,7 +65,7 @@ export class ScriptError extends Error {
   }
 }
 
-export const LIMITS = { chars: 20_000, statements: 400, plots: 12, shapes: 8, lookback: 2000 };
+export const LIMITS = { chars: 20_000, statements: 400, plots: 12, shapes: 8, lookback: 2000, work: 25_000_000 };
 
 // ---------- Tokenizer ----------
 
@@ -391,7 +391,15 @@ export function run(src: string, candles: ScriptCandle[], inputValues: Record<st
   const N = candles.length;
   const col = (f: (k: ScriptCandle) => number) => Float64Array.from(candles, f);
   const vars = new Map<string, Value>();
+  // Work done so far, in bar-steps. The most expensive built-ins cost their window times the bars.
+  let work = 0;
+  const spend = (perBar: number, line: number) => {
+    work += perBar * N;
+    if (work > LIMITS.work) throw new ScriptError('This script is too heavy to run. Use shorter lengths or fewer calculations', line);
+  };
   const builtins: Record<string, () => Value> = {
+    // No prototype, so a name like "constructor" is just an unknown name.
+    __proto__: null as never,
     open: () => col((k) => k.o),
     high: () => col((k) => k.h),
     low: () => col((k) => k.l),
@@ -443,14 +451,17 @@ export function run(src: string, candles: ScriptCandle[], inputValues: Record<st
     or: (x, y) => +(truthy(x) || truthy(y)),
   };
 
+  const WINDOWED = new Set(['wma', 'stdev', 'highest', 'lowest']);
   const call = (n: Extract<Node, { t: 'call' }>): Value => {
     const L = n.line;
+    spend(2, L);
     const a = n.args.map(ev);
     const named = Object.fromEntries(Object.entries(n.named).map(([k, v]) => [k, ev(v)]));
     const need = (k: number) => {
       if (a.length < k) throw new ScriptError(`${n.name}() needs ${k} argument${k > 1 ? 's' : ''}`, L);
     };
     const S = (i: number) => series(a[i], L);
+    if (WINDOWED.has(n.name) && a.length > 1) spend(lengthArg(a[1], L), L);
     switch (n.name) {
       case 'indicator':
         out.name = str(a[0], L, 'Name', out.name).slice(0, 60);
@@ -462,7 +473,7 @@ export function run(src: string, candles: ScriptCandle[], inputValues: Record<st
         const name = str(a[0], L, 'Input name', '');
         const def = num(a[1], L, 'Input default');
         if (!out.inputs.some((x) => x.name === name)) out.inputs.push({ name, def });
-        const v = inputValues[name];
+        const v = Object.hasOwn(inputValues, name) ? inputValues[name] : undefined;
         return typeof v === 'number' && Number.isFinite(v) ? v : def;
       }
       case 'plot': {
@@ -597,6 +608,7 @@ export function run(src: string, candles: ScriptCandle[], inputValues: Record<st
   };
 
   const ev = (n: Node): Value => {
+    if (n.t !== 'num' && n.t !== 'str') spend(1, n.line);
     switch (n.t) {
       case 'num':
         return n.v;
