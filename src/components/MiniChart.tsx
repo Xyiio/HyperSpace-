@@ -36,13 +36,13 @@ export function MiniChart({ markets, coin, interval, onChange, onFocus, indicato
           {chg >= 0 ? '+' : ''}
           {chg.toFixed(2)}%
         </span>
-        <span className="intervals">
+        <select className="tf-select" value={interval} onChange={(e) => onChange(market.name, e.target.value as Interval)} title="Timeframe">
           {INTERVALS.map((i) => (
-            <button key={i} className={i === interval ? 'on' : ''} onClick={() => onChange(market.name, i)}>
+            <option key={i} value={i}>
               {i}
-            </button>
+            </option>
           ))}
-        </span>
+        </select>
         <button className="link small" onClick={() => onFocus(market.name)} title="Trade this market on the main chart">
           Trade ↗
         </button>

@@ -160,12 +160,17 @@ interface RailProps {
   onClearDrawings: () => void;
   drawColor: string;
   onDrawColor: (c: string) => void;
+  /** What undo / redo would do next, or null when there is nothing to undo / redo. */
+  undoLabel?: string | null;
+  redoLabel?: string | null;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const RAIL_GROUPS: DrawingKind[][] = [['trend', 'hline', 'rect', 'fib'], ['pen', 'text', 'arrowUp', 'arrowDown'], ['avwap']];
 
 /** Vertical drawing toolbar on the left edge of the chart, like most charting apps. */
-export function DrawingRail({ tool, onTool, onClearDrawings, drawColor, onDrawColor }: RailProps) {
+export function DrawingRail({ tool, onTool, onClearDrawings, drawColor, onDrawColor, undoLabel = null, redoLabel = null, onUndo, onRedo }: RailProps) {
   // Keyboard shortcuts for drawing tools.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -199,6 +204,16 @@ export function DrawingRail({ tool, onTool, onClearDrawings, drawColor, onDrawCo
           ))}
         </div>
       ))}
+      {onUndo && onRedo && (
+        <div className="rail-group">
+          <button className="rail-btn" onClick={onUndo} disabled={!undoLabel} title={undoLabel ? `Undo ${undoLabel} (Ctrl+Z)` : 'Nothing to undo'} aria-label="Undo">
+            <Icon name="undo" />
+          </button>
+          <button className="rail-btn" onClick={onRedo} disabled={!redoLabel} title={redoLabel ? `Redo ${redoLabel} (Ctrl+Y)` : 'Nothing to redo'} aria-label="Redo">
+            <Icon name="redo" />
+          </button>
+        </div>
+      )}
       <div className="rail-group">
         <ColorPick value={drawColor} onChange={onDrawColor} title="Colour for new drawings" />
         <button className="rail-btn" onClick={onClearDrawings} title="Remove every drawing on this market" aria-label="Remove all drawings">
