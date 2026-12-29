@@ -100,12 +100,13 @@ await page.waitForFunction(() => /^Buy /.test(document.querySelector('button.sub
 console.log('button before:', await buy.innerText());
 await buy.click();
 console.log('button after first click:', await buy.innerText());
+await page.waitForTimeout(700); // a faster second click counts as a double-click and is ignored
 await buy.click();
 await page.waitForSelector('.hint.ok', { timeout: 10000 });
 console.log('result:', await page.locator('.hint.ok').innerText());
 await page.getByRole('button', { name: /Open orders \(1\)/ }).click({ timeout: 10000 });
 await page.screenshot({ path: process.env.SHOT ?? 'wallet-flow.png' });
-await page.getByRole('button', { name: 'Cancel' }).click();
+await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 await page.getByRole('button', { name: /Open orders \(0\)/ }).waitFor({ timeout: 10000 });
 
 const order = sent.find((s) => s.action.type === 'order');

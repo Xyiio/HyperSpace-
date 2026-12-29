@@ -41,12 +41,37 @@ export const DRAW_COLORS = ['#f5c542', '#26c6da', '#a78bfa', '#f472b6', '#34d399
 
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
+const MAX_DRAWINGS = 500;
+const MAX_PTS = 5000;
+const MAX_TEXT = 1000;
+const isPt = (p: unknown): p is Pt => !!p && Number.isFinite((p as Pt).t) && Number.isFinite((p as Pt).p);
+
+/** Keeps only well-formed drawings. Shared links are written by strangers, and one bad entry would break the chart. */
+export function cleanDrawings(list: unknown): Drawing[] {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, MAX_DRAWINGS).flatMap((x): Drawing[] => {
+    const d = x as Partial<Drawing> | null;
+    if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !Object.hasOwn(DRAWING_INFO, String(d.kind)) || !isPt(d.a) || !isPt(d.b)) return [];
+    return [
+      {
+        id: d.id,
+        kind: d.kind!,
+        a: { t: d.a.t, p: d.a.p },
+        b: { t: d.b.t, p: d.b.p },
+        color: typeof d.color === 'string' ? d.color.slice(0, 40) : DRAW_COLORS[0],
+        ...(Array.isArray(d.pts) ? { pts: d.pts.slice(0, MAX_PTS).filter(isPt) } : {}),
+        ...(typeof d.text === 'string' ? { text: d.text.slice(0, MAX_TEXT) } : {}),
+      },
+    ];
+  });
+}
+
 const storageKey = (coin: string) => `hs.drawings.${coin}`;
 
 export function loadDrawings(coin: string): Drawing[] {
   try {
     const raw = localStorage.getItem(storageKey(coin));
-    return raw ? (JSON.parse(raw) as Drawing[]) : [];
+    return raw ? cleanDrawings(JSON.parse(raw)) : [];
   } catch {
     return [];
   }

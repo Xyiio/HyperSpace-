@@ -6,6 +6,7 @@ import { ScriptPreview } from '../components/ScriptPreview';
 import {
   getProfiles,
   getScriptCode,
+  recordInstall,
   listCreators,
   listScripts,
   rateScript,
@@ -94,6 +95,7 @@ export function Market({ onRoute }: { onRoute: (h: string) => void }) {
     setMsg((m) => ({ ...m, [s.id]: 'Installing…' }));
     try {
       const code = await getScriptCode(s.id);
+      void recordInstall(w.address, s.id);
       const existing = installed(s.id);
       const sc: SavedScript = existing
         ? { ...existing, code, name: s.name, updatedAt: Date.now() }

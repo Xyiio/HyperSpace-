@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Market } from '../hl/api';
 import { BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP, builderFeeUsd } from '../hl/order';
 import {
@@ -17,7 +17,9 @@ import {
   type Tif,
 } from '../hl/orders';
 import { fmtUsd, priceDecimals, roundPrice } from '../hl/stats';
-import { useWallet } from '../wallet/WalletContext';
+import { hlSocket } from '../hl/ws';
+import { freshPrice } from '../wallet/actions';
+import { AGENT_DAYS, useWallet } from '../wallet/WalletContext';
 import { APP_URL, IS_TESTNET } from '../hl/network';
 import type { AccountView } from '../wallet/useAccount';
 
@@ -67,7 +69,8 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
   const [twapMin, setTwapMin] = useState('30');
   const [twapRandom, setTwapRandom] = useState(true);
   const [showPayload, setShowPayload] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [armed, setArmed] = useState<{ key: string; at: number } | null>(null);
+  const busy = useRef(false);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
@@ -79,9 +82,24 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
     setResult(null);
   }, [market.name]);
 
-  const mark = Number(market.ctx.markPx);
+  // The market list refreshes once a minute, which is too old to size or price an order. Follow the
+  // live mid instead (at most twice a second), falling back to the list until the first one arrives.
+  const [live, setLive] = useState<{ coin: string; px: number } | null>(null);
+  useEffect(() => {
+    let last = 0;
+    return hlSocket.subscribe(market.dex ? { type: 'allMids', dex: market.dex } : { type: 'allMids' }, (d: { mids: Record<string, string> }) => {
+      const px = Number(d.mids?.[market.name]);
+      if (!(px > 0) || Date.now() - last < 500) return;
+      last = Date.now();
+      setLive({ coin: market.name, px });
+    });
+  }, [market.name, market.dex]);
+  const mark = live?.coin === market.name ? live.px : Number(market.ctx.markPx);
   const isBuy = side === 'buy';
-  const reset = () => setConfirming(false);
+  const reset = () => setArmed(null);
+  // Everything the user chose. A pending confirm only counts while all of it is unchanged.
+  const orderKey = JSON.stringify([market.name, side, kind, sizeMode, usd, risk, tif, reduceOnly, tp, sl, scaleTo, scaleN, skew, twapMin, twapRandom, kind === 'limit' || kind === 'scale' ? price : null, wallet.address, wallet.tradeAccount, wallet.paper]);
+  const confirming = armed?.key === orderKey;
 
   // Entry: the limit price, the market's worst price, or the first rung of a ladder.
   const entryRaw = kind === 'market' || kind === 'twap' ? mark * (kind === 'market' ? (isBuy ? 1 + MARKET_SLIPPAGE : 1 - MARKET_SLIPPAGE) : 1) : price;
@@ -138,20 +156,42 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
   const ready = kind === 'twap' ? twapOk : !!built;
 
   const submit = async () => {
-    if (!ready || levelError) return;
+    if (!ready || levelError || busy.current) return;
     // Mainnet orders need a second click so a stray click on the chart never sends one.
-    if (!IS_TESTNET && !wallet.paper && !confirming) {
-      setConfirming(true);
-      return;
+    if (!IS_TESTNET && !wallet.paper) {
+      if (!confirming) return setArmed({ key: orderKey, at: Date.now() });
+      // The second half of a double-click is not a confirmation.
+      if (Date.now() - armed!.at < 600) return;
     }
-    setConfirming(false);
-    setSending(true);
+    setArmed(null);
     setResult(null);
+    busy.current = true;
+    setSending(true);
+    try {
+      await send();
+    } finally {
+      busy.current = false;
+      setSending(false);
+    }
+  };
+
+  const send = async () => {
+    let request = built;
+    if (kind === 'market') {
+      const px = await freshPrice(wallet, market);
+      if (!px) return setResult({ ok: false, text: 'Could not get a current price, so nothing was sent. Try again.' });
+      if (Math.abs(px / mark - 1) > MARKET_SLIPPAGE) {
+        setLive({ coin: market.name, px });
+        return setResult({ ok: false, text: `The price moved to ${px} while you were confirming, so nothing was sent. Check the order and send it again.` });
+      }
+      const entryWire = marketWire(market, isBuy, px, coins, reduceOnly);
+      request = built && { ...built, orders: [entryWire, ...built.orders.slice(1)] };
+    }
     if (kind === 'twap') {
       const r = await wallet.twapOrder({ a: market.index, b: isBuy, s: String(coins), r: reduceOnly, m: twapMinutes, t: twapRandom });
       setResult(r.kind === 'running' ? { ok: true, text: `TWAP running (id ${r.twapId}): ${coins} ${market.symbol} over ${twapMinutes} min.` } : { ok: false, text: r.message });
-    } else if (built) {
-      const rs = await wallet.placeOrders(built.orders, built.grouping);
+    } else if (request) {
+      const rs = await wallet.placeOrders(request.orders, request.grouping);
       const errs = rs.filter((r) => r.kind === 'error') as { message: string }[];
       const first = rs[0];
       if (errs.length === rs.length) setResult({ ok: false, text: errs[0].message });
@@ -162,7 +202,6 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
         setResult({ ok: first.kind !== 'error', text: head + extra });
       }
     }
-    setSending(false);
   };
 
   let button: { label: string; onClick?: () => void; disabled?: boolean } = { label: '' };
@@ -333,7 +372,7 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
           </>
         )}
         <dt>Builder fee ({(BUILDER_FEE_TENTHS_BP / 10).toFixed(1)} bp)</dt>
-        <dd>{BUILDER_ADDRESS && !wallet.paper ? fmtUsd(builderFeeUsd(notional), 2) : 'none'}</dd>
+        <dd>{BUILDER_ADDRESS && !wallet.paper && kind !== 'twap' ? fmtUsd(builderFeeUsd(notional), 2) : 'none'}</dd>
       </dl>
       <button className={`submit ${side} ${confirming ? 'confirm' : ''}`} disabled={button.disabled} onClick={button.onClick}>
         {button.label}
@@ -341,7 +380,7 @@ export function OrderTicket({ market, price, onPrice, account, onStaged, hotkeys
       {!wallet.paper && wallet.address && !wallet.tradingReady && !wallet.checking && (
         <div className="hint">
           One-time setup: your wallet signs an approval for a trading key kept in this browser{BUILDER_ADDRESS ? ', plus the HyperSpace builder fee' : ''}. The key can place and
-          cancel orders but cannot withdraw funds. Your account needs USDC deposited on{' '}
+          cancel orders but cannot withdraw funds, and stops working after {AGENT_DAYS} days. Your account needs USDC deposited on{' '}
           <a href={APP_URL} target="_blank" rel="noreferrer">
             Hyperliquid
           </a>

@@ -124,8 +124,12 @@ export async function getScriptCode(id: string): Promise<string> {
   const { data, error } = await supabase.from('script_code').select('code').eq('script_id', id).maybeSingle();
   if (error) throw error;
   if (!data) throw new Error('This indicator is paid; buying opens when the HYPERSPACE token launches.');
-  void supabase.rpc('count_install', { sid: id });
   return (data as { code: string }).code;
+}
+
+/** Counts an install once per signed-in wallet. Without a session the install still works; it is just not counted. */
+export async function recordInstall(address: string | null, scriptId: string) {
+  if (address && chatSession(address)) await withSession(address, 'record-install', { scriptId }).catch(() => {});
 }
 
 export async function publishScript(

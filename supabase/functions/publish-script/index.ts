@@ -3,6 +3,7 @@ import { admin, cors, json, verifyRequest } from '../_shared/verify.ts';
 import { MAX_SCRIPT_CHARS, sha256Hex, validateScript } from '../_shared/proof.ts';
 
 const MAX_PER_DAY = 20;
+const MIN_UPDATE_GAP_MS = 60_000;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -31,9 +32,10 @@ Deno.serve(async (req) => {
   };
   let script;
   if (s.scriptId) {
-    const { data: existing } = await db.from('scripts').select('id, author, version').eq('id', s.scriptId).maybeSingle();
+    const { data: existing } = await db.from('scripts').select('id, author, version, updated_at').eq('id', s.scriptId).maybeSingle();
     if (!existing) return json({ error: 'Script not found.' }, 404);
     if (existing.author !== parsed.address) return json({ error: 'Only the author can update this script.' }, 403);
+    if (Date.now() - Date.parse(existing.updated_at) < MIN_UPDATE_GAP_MS) return json({ error: 'You just updated this. Wait a minute and try again.' }, 429);
     const { data, error } = await db.from('scripts').update({ ...row, version: existing.version + 1 }).eq('id', s.scriptId).select().single();
     if (error) return json({ error: error.message }, 500);
     script = data;

@@ -1,25 +1,9 @@
 // Scheduled job (every minute, see README): evaluates every synced alert list and sends what fires to
 // the wallet's linked Telegram chat, so alerts work while HyperSpace is closed. Big-trade alerts need a
 // live trade stream and stay browser-only. Call with header x-cron-secret: $CRON_SECRET.
+import { cleanAlerts, type SyncedAlert as Alert } from '../_shared/alerts.ts';
 import { admin, cronAllowed, hlInfo, json, telegram } from '../_shared/verify.ts';
 
-interface Pt {
-  t: number;
-  p: number;
-}
-interface Alert {
-  id: string;
-  kind: string;
-  active: boolean;
-  repeat: boolean;
-  coin?: string;
-  op?: 'above' | 'below' | 'cross';
-  value?: number;
-  refPx?: number;
-  line?: { kind: 'hline' | 'trend'; a: Pt; b: Pt };
-  address?: string;
-  label?: string;
-}
 interface State {
   px?: Record<string, number>;
   fund?: Record<string, boolean>;
@@ -28,6 +12,16 @@ interface State {
 
 const APP_URL = Deno.env.get('APP_URL') ?? '';
 const COOLDOWN_MS = 60_000;
+/** Fills older than this are not sent, even if earlier runs were missed. */
+const FILL_LOOKBACK_MS = 10 * 60_000;
+interface WalletFill {
+  coin: string;
+  side: 'B' | 'A';
+  px: string;
+  sz: string;
+  dir: string;
+  time: number;
+}
 
 const linePriceAt = (l: NonNullable<Alert['line']>, t: number) =>
   l.kind === 'hline' || l.b.t === l.a.t ? l.a.p : l.a.p + ((l.b.p - l.a.p) * (t - l.a.t)) / (l.b.t - l.a.t);
@@ -48,41 +42,59 @@ Deno.serve(async (req) => {
     await db.from('kv').upsert({ key: 'alerts-run', value: { at: new Date().toISOString(), sent: 0 } }, { onConflict: 'key' });
     return json({ ok: true, sent: 0 });
   }
-  const { data: rows } = await db.from('alerts_sync').select('address, alerts, state, fired').in('address', [...chat.keys()]);
+  const { data: raw } = await db.from('alerts_sync').select('address, alerts, state, fired').in('address', [...chat.keys()]);
+  // Alert lists come from users' browsers. Clean them again here, so no list can stop everyone else's alerts.
+  const rows = (raw ?? []).map((r) => ({ ...r, alerts: cleanAlerts(r.alerts) }));
 
   // Market data, fetched once per dex for everyone.
-  const all = (rows ?? []).flatMap((r) => (r.alerts as Alert[]).filter((a) => a.active));
-  const dexes = new Set(all.filter((a) => a.coin).map((a) => dexOf(a.coin!)));
+  const all = rows.flatMap((r) => r.alerts.filter((a) => a.active));
+  const perpDexs = await hlInfo<({ name: string } | null)[]>({ type: 'perpDexs' });
+  const known = new Set(perpDexs.map((d) => d?.name ?? ''));
+  const dexes = new Set(all.filter((a) => a.coin).map((a) => dexOf(a.coin!)).filter((d) => known.has(d)));
   const needFunding = all.some((a) => a.kind === 'funding');
   const needListing = all.some((a) => a.kind === 'listing');
   const mids: Record<string, number> = {};
   const funding: Record<string, number> = {};
-  for (const dex of dexes) {
+  for (const dex of dexes) try {
     const m = await hlInfo<Record<string, string>>(dex ? { type: 'allMids', dex } : { type: 'allMids' });
     for (const [k, v] of Object.entries(m)) mids[k] = Number(v);
     if (needFunding) {
       const [meta, ctxs] = await hlInfo<[{ universe: { name: string }[] }, { funding: string }[]]>({ type: 'metaAndAssetCtxs', dex });
       meta.universe.forEach((u, i) => (funding[u.name] = Number(ctxs[i]?.funding ?? 0) * 100));
     }
+  } catch (e) {
+    console.error(`market data for dex "${dex}" failed`, e); // the other dexes still run
   }
   // Listings: compare every dex's market names with the list saved last run.
   let newListings: string[] = [];
-  if (needListing) {
-    const dexList = await hlInfo<({ name: string } | null)[]>({ type: 'perpDexs' });
+  if (needListing) try {
     const names: string[] = [];
-    for (const d of dexList) {
+    for (const d of perpDexs) {
       const meta = await hlInfo<{ universe: { name: string }[] }>({ type: 'meta', dex: d?.name ?? '' });
       names.push(...meta.universe.map((u) => u.name));
     }
-    const { data: known } = await db.from('kv').select('value').eq('key', 'known-markets').maybeSingle();
-    const before = new Set((known?.value as string[] | undefined) ?? []);
+    const { data: seen } = await db.from('kv').select('value').eq('key', 'known-markets').maybeSingle();
+    const before = new Set((seen?.value as string[] | undefined) ?? []);
     if (before.size) newListings = names.filter((n) => !before.has(n));
     await db.from('kv').upsert({ key: 'known-markets', value: names, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+  } catch (e) {
+    console.error('listing check failed', e);
   }
 
   let sent = 0;
-  for (const row of rows ?? []) {
-    const alerts = row.alerts as Alert[];
+  // Wallets are watched by many people; read each one's fills once per run.
+  const fillCache = new Map<string, Promise<WalletFill[] | null>>();
+  const fillsOf = (user: string) => {
+    let p = fillCache.get(user);
+    if (!p) {
+      p = hlInfo<WalletFill[]>({ type: 'userFillsByTime', user, startTime: now - FILL_LOOKBACK_MS, aggregateByTime: true }).catch(() => null);
+      fillCache.set(user, p);
+    }
+    return p;
+  };
+
+  for (const row of rows) try {
+    const alerts = row.alerts;
     const state = (row.state ?? {}) as State;
     const fired = (row.fired ?? {}) as Record<string, number>;
     state.px ??= {};
@@ -116,12 +128,7 @@ Deno.serve(async (req) => {
       if (a.kind === 'listing' && newListings.length) fire(a, `New on Hyperliquid: ${newListings.slice(0, 10).join(', ')}`, '#/markets/auctions');
       if (a.kind === 'wallet' && a.address) {
         const since = state.fillCursor[a.address] ?? now - 60_000;
-        const fills = await hlInfo<{ coin: string; side: 'B' | 'A'; px: string; sz: string; dir: string; time: number }[]>({
-          type: 'userFillsByTime',
-          user: a.address,
-          startTime: since + 1,
-          aggregateByTime: true,
-        }).catch(() => []);
+        const fills = ((await fillsOf(a.address)) ?? []).filter((f) => f.time > since);
         if (fills.length) {
           state.fillCursor[a.address] = Math.max(...fills.map((f) => f.time));
           const byCoin = new Map<string, { dir: string; sz: number; ntl: number }>();
@@ -142,6 +149,8 @@ Deno.serve(async (req) => {
 
     for (const text of out.slice(0, 10)) if (await telegram(chat.get(row.address)!, `🔔 HyperSpace\n${text}`)) sent++;
     await db.from('alerts_sync').update({ state, fired }).eq('address', row.address);
+  } catch (e) {
+    console.error('alerts for one wallet failed', e); // everyone else's still run
   }
   await db.from('kv').upsert({ key: 'alerts-run', value: { at: new Date().toISOString(), sent }, updated_at: new Date().toISOString() }, { onConflict: 'key' });
   return json({ ok: true, sent });

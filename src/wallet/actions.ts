@@ -1,6 +1,6 @@
 // One-click trading actions shared by the account panel, the chart lines and the hotkeys.
 import type { Market, OpenOrder } from '../hl/api';
-import { limitWire, marketWire, reverseOf, triggerWire, type AnyOrderWire } from '../hl/orders';
+import { floorSize, limitWire, marketWire, reverseOf, triggerWire, type AnyOrderWire } from '../hl/orders';
 import type { OrderResult } from './WalletContext';
 import type { PositionRow } from './useAccount';
 
@@ -8,10 +8,33 @@ export interface Trader {
   placeOrders: (orders: AnyOrderWire[], grouping?: 'na' | 'normalTpsl' | 'positionTpsl') => Promise<OrderResult[]>;
   cancelOrders: (c: { a: number; o: number }[]) => Promise<void>;
   modifyOrder: (oid: number, order: AnyOrderWire) => Promise<OrderResult>;
+  /** Mid prices for a dex right now. Market orders must never be priced off the once-a-minute market list. */
+  freshMids: (dex: string) => Promise<Record<string, number>>;
+  /** Signed size of the position held right now (0 when flat). */
+  freshPosition: (m: Market) => Promise<number>;
 }
 
 const find = (markets: Market[], coin: string) => markets.find((m) => m.name === coin);
-const mark = (m: Market) => Number(m.ctx.markPx);
+
+const NO_PRICE = 'Could not get a current price, so nothing was sent. Try again.';
+/** The market's price now, or null when it cannot be read. */
+export async function freshPrice(t: Pick<Trader, 'freshMids'>, m: Market): Promise<number | null> {
+  const p = (await t.freshMids(m.dex).catch(() => ({}) as Record<string, number>))[m.name];
+  return p > 0 ? p : null;
+}
+
+// One order that can add exposure at a time: a held key or a double-click must not stack them.
+// Closing and cancelling are never blocked.
+let sending = false;
+async function exclusive(f: () => Promise<string>): Promise<string> {
+  if (sending) return 'Still sending the last order; this one was ignored.';
+  sending = true;
+  try {
+    return await f();
+  } finally {
+    sending = false;
+  }
+}
 
 export function describe(r: OrderResult, coin: string, verb = 'Order') {
   if (r.kind === 'error') return r.message;
@@ -19,26 +42,42 @@ export function describe(r: OrderResult, coin: string, verb = 'Order') {
   return `${verb} resting${r.oid ? ` (id ${r.oid})` : ''}.`;
 }
 
-export async function marketOrder(t: Trader, m: Market, isBuy: boolean, size: number, reduceOnly = false) {
-  const [r] = await t.placeOrders([marketWire(m, isBuy, mark(m), size, reduceOnly)]);
-  return describe(r, m.symbol, isBuy ? 'Buy' : 'Sell');
+/** Market order for a dollar amount, sized and priced off the current mid. */
+export function marketOrder(t: Trader, m: Market, isBuy: boolean, usd: number) {
+  return exclusive(async () => {
+    const px = await freshPrice(t, m);
+    if (!px) return NO_PRICE;
+    const size = floorSize(usd / px, m.szDecimals);
+    if (size * px < 10) return 'Size is below the $10 minimum.';
+    const [r] = await t.placeOrders([marketWire(m, isBuy, px, size)]);
+    return describe(r, m.symbol, isBuy ? 'Buy' : 'Sell');
+  });
 }
 
 export async function closePosition(t: Trader, markets: Market[], p: PositionRow) {
   const m = find(markets, p.coin);
   if (!m) return `Unknown market ${p.coin}.`;
-  const [r] = await t.placeOrders([marketWire(m, p.szi < 0, mark(m), Math.abs(p.szi), true)]);
+  const px = await freshPrice(t, m);
+  if (!px) return NO_PRICE;
+  const [r] = await t.placeOrders([marketWire(m, p.szi < 0, px, Math.abs(p.szi), true)]);
   return describe(r, p.coin, 'Close');
 }
 
 export async function closeAll(t: Trader, markets: Market[], positions: PositionRow[]) {
-  const orders = positions.flatMap((p) => {
-    const m = find(markets, p.coin);
-    return m ? [marketWire(m, p.szi < 0, mark(m), Math.abs(p.szi), true)] : [];
-  });
-  if (!orders.length) return 'No positions to close.';
+  if (!positions.length) return 'No positions to close.';
+  const priced = await Promise.all(
+    positions.map(async (p) => {
+      const m = find(markets, p.coin);
+      const px = m ? await freshPrice(t, m) : null;
+      return m && px ? [marketWire(m, p.szi < 0, px, Math.abs(p.szi), true)] : [];
+    }),
+  );
+  const orders = priced.flat();
+  if (!orders.length) return NO_PRICE;
+  const skipped = positions.length - orders.length;
   const rs = await t.placeOrders(orders);
   const bad = rs.filter((r) => r.kind === 'error');
+  if (skipped) return `Closed ${rs.length - bad.length} of ${positions.length}: no current price for the rest. Try again.`;
   return bad.length ? `Closed ${rs.length - bad.length} of ${rs.length}: ${(bad[0] as { message: string }).message}` : `Closed ${rs.length} position${rs.length > 1 ? 's' : ''}.`;
 }
 
@@ -46,9 +85,15 @@ export async function closeAll(t: Trader, markets: Market[], positions: Position
 export async function reversePosition(t: Trader, markets: Market[], p: PositionRow) {
   const m = find(markets, p.coin);
   if (!m) return `Unknown market ${p.coin}.`;
-  const { isBuy, size } = reverseOf(p.szi);
-  const [r] = await t.placeOrders([marketWire(m, isBuy, mark(m), size)]);
-  return describe(r, p.coin, 'Reverse');
+  return exclusive(async () => {
+    // The panel refreshes every few seconds; sizing a flip from an old position would grow it.
+    const [px, szi] = await Promise.all([freshPrice(t, m), t.freshPosition(m).catch(() => null)]);
+    if (!px || szi === null) return NO_PRICE;
+    if (!szi) return `No ${p.coin} position to reverse.`;
+    const { isBuy, size } = reverseOf(szi);
+    const [r] = await t.placeOrders([marketWire(m, isBuy, px, size)]);
+    return describe(r, p.coin, 'Reverse');
+  });
 }
 
 export async function cancelAll(t: Trader, markets: Market[], orders: OpenOrder[]) {

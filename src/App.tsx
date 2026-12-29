@@ -30,6 +30,15 @@ type Route = { page: 'trade'; coin: string; wallet: string | null; vs: string | 
   | { page: 'leaderboard' }
   | { page: 'community'; tab: 'chat' | 'ideas'; channel: string };
 
+/** decodeURIComponent throws on a broken escape; a bad link should open the default page instead. */
+function decode(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
+
 function parse(hash: string): Route {
   const [path, query] = hash.replace(/^#\/?/, '').split('?');
   const parts = path.split('/').filter(Boolean);
@@ -50,12 +59,12 @@ function parse(hash: string): Route {
   if (parts[0] === 'market') return { page: 'market' };
   if (parts[0] === 'leaderboard') return { page: 'leaderboard' };
   if (parts[0] === 'community') return { page: 'community', tab: parts[1] === 'ideas' ? 'ideas' : 'chat', channel: parts[2] ?? 'general' };
-  if (parts[0] === 'ideas') return { page: 'ideas', coin: parts[1] ? decodeURIComponent(parts[1]) : null };
+  if (parts[0] === 'ideas') return { page: 'ideas', coin: parts[1] ? decode(parts[1]) : null };
   const qs = new URLSearchParams(query ?? '');
   const w = qs.get('wallet');
   return {
     page: 'trade',
-    coin: parts[1] ? decodeURIComponent(parts[1]) : 'BTC',
+    coin: (parts[1] && decode(parts[1])) || 'BTC',
     wallet: w && isAddress(w) ? w.toLowerCase() : null,
     vs: qs.get('vs'),
     snap: qs.get('snap'),

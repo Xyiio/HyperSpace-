@@ -20,7 +20,9 @@ A Hyperliquid-native charting and trading terminal. It reads order flow straight
 
 No backend and no API keys: the browser talks to `https://api.hyperliquid.xyz` and `wss://api.hyperliquid.xyz/ws` (or the testnet equivalents) directly.
 
-**Security note:** the agent key is stored in the browser's localStorage for this site. Anyone who can run script on the page could trade with it (not withdraw). Keep the app free of third-party scripts, and revoke the agent on Hyperliquid (API page) if a browser is compromised.
+**Security note:** the agent key is stored in the browser's localStorage for this site. Anyone who can run script on the page could trade with it (not withdraw). It expires after 30 days, and "Remove trading key" in the wallet menu deletes it from the browser. If a browser is compromised, also revoke the agent on Hyperliquid (API page). Production builds carry a Content-Security-Policy that only allows our own scripts and connections to Hyperliquid and the configured Supabase project; keep the app free of third-party scripts.
+
+**Hosting:** serve the app on its own domain, over HTTPS. `public/_headers` sets the headers that stop other sites from embedding it (Netlify and Cloudflare Pages read this file; on any other host, set the same headers there).
 
 ## Run it
 
@@ -51,6 +53,7 @@ src/components/       Chart, book ladder, trade tape, order ticket, market bar
 scripts/e2e-mock.cjs  Playwright run against a simulated Hyperliquid feed
 scripts/e2e-tools.cjs  Playwright run of indicators and drawing tools against live data
 scripts/e2e-liqmap.cjs Playwright run of the liquidation map against live data
+scripts/e2e-security.mjs Playwright run of order safeguards and untrusted links/scripts, fully mocked
 scripts/e2e-wallet.mjs Playwright run of connect → enable trading → order → cancel with a simulated wallet
 src/wallet/           Wallet discovery, connection, agent approval, order signing (@nktkas/hyperliquid + viem)
 ```
@@ -94,7 +97,7 @@ Backend for these: run `supabase db push` (this applies `0002_scripts_chat_leade
 - Order ticket: limit, market, scale (ladder of up to 50 orders, even or weighted) and TWAP. Bracket orders attach a take-profit and stop-loss in the same request. Size by dollars or by **risk**: enter the stop and how much you are willing to lose, and the size is worked out for you. The ticket shows the loss at the stop, the reward-to-risk and the estimated liquidation price before you send.
 - Chart trading: open orders, TP/SL, your entry and the liquidation price are lines on the chart. Drag an order or TP/SL line to move it (mainnet asks you to confirm the move).
 - Positions: close, close all, reverse, cancel all, set TP/SL on a whole position, TWAP progress with stop, and a share card for any trade.
-- Hotkeys (off by default, set them in the ticket): Shift+B buy, Shift+S sell, Shift+C close, Shift+R reverse, Shift+X cancel all.
+- Hotkeys (off by default, set them in the ticket; each press sends at most one order): Shift+B buy, Shift+S sell, Shift+C close, Shift+R reverse, Shift+X cancel all.
 - Sub-accounts and vaults you lead: pick which one to trade as from the wallet menu.
 - **Paper trading**: tick "Paper trading" in the ticket or wallet menu to practice with $10,000 of pretend money on live prices. No wallet needed. Paper trades never reach Hyperliquid and earn no points.
 
@@ -114,9 +117,9 @@ Backend for these: run `supabase db push` (this applies `0002_scripts_chat_leade
 
 ### Backend for the toolkit
 
-1. `supabase db push` (applies `0003_alerts_rewards.sql`).
+1. `supabase db push` (applies `0003_alerts_rewards.sql` and `0004_security.sql`). Every signed function checks the `banned_wallets` table from 0004, so apply it before deploying functions. To ban a wallet, add its lower-case address to that table in the dashboard.
 2. Deploy the functions:
-   `supabase functions deploy alerts-sync telegram-link telegram-send rate-script set-referrer referral-stats`
+   `supabase functions deploy alerts-sync telegram-link telegram-send rate-script record-install set-referrer referral-stats`
    `supabase functions deploy telegram-webhook alerts-run score-activity --no-verify-jwt`
 3. Secrets (`supabase secrets set NAME=value`):
    - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`: create a bot with @BotFather.
