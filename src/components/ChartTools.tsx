@@ -3,6 +3,8 @@ import { INDICATOR_INFO, PALETTE, shortName, type BuiltinKind, type IndicatorCon
 import { useScriptLibrary, type SavedScript } from '../script/library';
 import { run } from '../script/hyperscript';
 import { DRAWING_INFO, DRAW_COLORS, type DrawingKind } from '../hl/drawings';
+import { Icon } from './Icons';
+import { Popover } from './Popover';
 import { DEFAULT_STYLE, STYLE_LABELS, STYLE_PRESETS, type CandleStyle, type ChartStyle } from '../hl/chartStyle';
 
 /** useState that is saved in localStorage under `key`. */
@@ -50,41 +52,13 @@ export function useIndicators() {
   return [list, setList] as const;
 }
 
-interface Props {
+interface IndicatorsProps {
   indicators: IndicatorConfig[];
   onIndicators: (l: IndicatorConfig[]) => void;
-  tool: DrawingKind | null;
-  onTool: (t: DrawingKind | null) => void;
-  onClearDrawings: () => void;
-  drawColor: string;
-  onDrawColor: (c: string) => void;
-  chartStyle: ChartStyle;
-  onChartStyle: (s: ChartStyle) => void;
 }
 
-export function ChartTools({ indicators, onIndicators, tool, onTool, onClearDrawings, drawColor, onDrawColor, chartStyle, onChartStyle }: Props) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, []);
-
-  // Keyboard shortcuts for drawing tools.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      // Shift is left for the trading hotkeys.
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const k = (Object.keys(DRAWING_INFO) as DrawingKind[]).find((d) => DRAWING_INFO[d].key === e.key.toUpperCase());
-      if (k) onTool(tool === k ? null : k);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [tool, onTool]);
-
+/** "Indicators" button in the chart header: what's on the chart, and what can be added. */
+export function IndicatorsMenu({ indicators, onIndicators }: IndicatorsProps) {
   const [scripts] = useScriptLibrary();
   const nextColor = () => {
     const used = new Set(indicators.map((i) => i.color));
@@ -106,91 +80,132 @@ export function ChartTools({ indicators, onIndicators, tool, onTool, onClearDraw
   const remove = (id: string) => onIndicators(indicators.filter((c) => c.id !== id));
 
   return (
-    <div className="chart-tools">
-      <div className="ind-menu" ref={ref}>
-        <button onClick={() => setOpen((o) => !o)}>Indicators ({indicators.length}) ▾</button>
-        {open && (
-          <div className="menu">
-            {indicators.length > 0 && <div className="muted small">On the chart</div>}
-            {indicators.map((c) => (
-              <div key={c.id} className="ind-row">
-                <span className="sw" style={{ background: c.color }} />
-                <span className={c.kind === 'script' ? 'ind-name script' : 'ind-name'} title={shortName(c)}>
-                  {c.kind === 'script' ? c.name : c.kind.toUpperCase()}
-                </span>
-                {c.kind === 'script' &&
-                  scriptInputs(c.code ?? '').map((inp) => (
-                    <input
-                      key={inp.name}
-                      className="num tiny"
-                      title={inp.name}
-                      type="number"
-                      value={c.inputs?.[inp.name] ?? inp.def}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) onIndicators(indicators.map((x) => (x.id === c.id ? { ...x, inputs: { ...x.inputs, [inp.name]: v } } : x)));
-                      }}
-                    />
-                  ))}
-                {c.kind !== 'script' &&
-                  INDICATOR_INFO[c.kind].params.map((p, i) => (
-                  <input
-                    key={p.name}
-                    className="num tiny"
-                    title={p.name}
-                    type="number"
-                    min={1}
-                    step={c.kind === 'bb' && i === 1 ? 0.5 : 1}
-                    value={c.params[i]}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (v > 0 && v <= 1000) update(c.id, i, v);
-                    }}
-                  />
-                ))}
-                <button className="link" onClick={() => remove(c.id)} title={`Remove ${shortName(c)}`}>
-                  ✕
-                </button>
-              </div>
-            ))}
-            <div className="muted small">Add</div>
-            {(Object.keys(INDICATOR_INFO) as BuiltinKind[]).map((k) => (
-              <button key={k} className="ind-add" onClick={() => add(k)}>
-                + {INDICATOR_INFO[k].label}
-              </button>
-            ))}
-            <div className="muted small">My HyperScripts</div>
-            {scripts.map((sc) => (
-              <button key={sc.id} className="ind-add" onClick={() => addScript(sc)}>
-                + {sc.name} {sc.origin === 'market' && <span className="muted small">· market</span>}
-              </button>
-            ))}
-            <a className="ind-add small" href="#/studio">
-              {scripts.length ? 'Open the Studio to write or edit scripts →' : 'Write your own in the Studio, or install one from the Market →'}
-            </a>
+    <Popover
+      title="Indicators"
+      label={
+        <>
+          <Icon name="fx" /> <span className="tb-text">Indicators</span>
+          {indicators.length > 0 && <span className="count">{indicators.length}</span>}
+        </>
+      }
+    >
+      <div className="menu-body ind-body">
+        {indicators.length > 0 && <div className="menu-label">On the chart</div>}
+        {indicators.map((c) => (
+          <div key={c.id} className="ind-row">
+            <span className="sw" style={{ background: c.color }} />
+            <span className={c.kind === 'script' ? 'ind-name script' : 'ind-name'} title={shortName(c)}>
+              {c.kind === 'script' ? c.name : c.kind.toUpperCase()}
+            </span>
+            {c.kind === 'script' &&
+              scriptInputs(c.code ?? '').map((inp) => (
+                <input
+                  key={inp.name}
+                  className="num tiny"
+                  title={inp.name}
+                  type="number"
+                  value={c.inputs?.[inp.name] ?? inp.def}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) onIndicators(indicators.map((x) => (x.id === c.id ? { ...x, inputs: { ...x.inputs, [inp.name]: v } } : x)));
+                  }}
+                />
+              ))}
+            {c.kind !== 'script' &&
+              INDICATOR_INFO[c.kind].params.map((p, i) => (
+                <input
+                  key={p.name}
+                  className="num tiny"
+                  title={p.name}
+                  type="number"
+                  min={1}
+                  step={c.kind === 'bb' && i === 1 ? 0.5 : 1}
+                  value={c.params[i]}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (v > 0 && v <= 1000) update(c.id, i, v);
+                  }}
+                />
+              ))}
+            <button className="icon-btn" onClick={() => remove(c.id)} title={`Remove ${shortName(c)}`} aria-label={`Remove ${shortName(c)}`}>
+              <Icon name="close" size={14} />
+            </button>
           </div>
-        )}
-      </div>
-      <div className="draw-tools">
-        {(Object.keys(DRAWING_INFO) as DrawingKind[]).map((k) => (
-          <button
-            key={k}
-            className={`${tool === k ? 'on' : ''}${k === 'arrowUp' ? ' up' : k === 'arrowDown' ? ' down' : ''}`}
-            onClick={() => onTool(tool === k ? null : k)}
-            title={`${DRAWING_INFO[k].label} (${DRAWING_INFO[k].key})`}
-            aria-label={DRAWING_INFO[k].label}
-          >
-            {DRAWING_INFO[k].icon}
+        ))}
+        <div className="menu-label">Built in</div>
+        <div className="ind-grid">
+          {(Object.keys(INDICATOR_INFO) as BuiltinKind[]).map((k) => (
+            <button key={k} className="ind-add" onClick={() => add(k)}>
+              + {INDICATOR_INFO[k].label}
+            </button>
+          ))}
+        </div>
+        <div className="menu-label">My HyperScripts</div>
+        {scripts.map((sc) => (
+          <button key={sc.id} className="ind-add" onClick={() => addScript(sc)}>
+            + {sc.name} {sc.origin === 'market' && <span className="muted small">· market</span>}
           </button>
         ))}
+        <a className="ind-add small" href="#/studio">
+          {scripts.length ? 'Open the Studio to write or edit scripts →' : 'Write your own in the Studio, or install one from the Market →'}
+        </a>
+      </div>
+    </Popover>
+  );
+}
+
+interface RailProps {
+  tool: DrawingKind | null;
+  onTool: (t: DrawingKind | null) => void;
+  onClearDrawings: () => void;
+  drawColor: string;
+  onDrawColor: (c: string) => void;
+}
+
+const RAIL_GROUPS: DrawingKind[][] = [['trend', 'hline', 'rect', 'fib'], ['pen', 'text', 'arrowUp', 'arrowDown'], ['avwap']];
+
+/** Vertical drawing toolbar on the left edge of the chart, like most charting apps. */
+export function DrawingRail({ tool, onTool, onClearDrawings, drawColor, onDrawColor }: RailProps) {
+  // Keyboard shortcuts for drawing tools.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      // Shift is left for the trading hotkeys.
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const k = (Object.keys(DRAWING_INFO) as DrawingKind[]).find((d) => DRAWING_INFO[d].key === e.key.toUpperCase());
+      if (k) onTool(tool === k ? null : k);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tool, onTool]);
+
+  return (
+    <nav className="rail" aria-label="Drawing tools">
+      <button className={`rail-btn${tool === null ? ' on' : ''}`} onClick={() => onTool(null)} title="Cursor (Esc)" aria-label="Cursor">
+        <Icon name="cursor" />
+      </button>
+      {RAIL_GROUPS.map((g, i) => (
+        <div key={i} className="rail-group">
+          {g.map((k) => (
+            <button
+              key={k}
+              className={`rail-btn${tool === k ? ' on' : ''}${k === 'arrowUp' ? ' up' : k === 'arrowDown' ? ' down' : ''}`}
+              onClick={() => onTool(tool === k ? null : k)}
+              title={`${DRAWING_INFO[k].label} (${DRAWING_INFO[k].key})`}
+              aria-label={DRAWING_INFO[k].label}
+            >
+              {k === 'fib' ? <span className="rail-glyph">Fib</span> : <Icon name={k} />}
+            </button>
+          ))}
+        </div>
+      ))}
+      <div className="rail-group">
         <ColorPick value={drawColor} onChange={onDrawColor} title="Colour for new drawings" />
-        <button className="link small" onClick={onClearDrawings} title="Remove every drawing on this market">
-          Clear all
+        <button className="rail-btn" onClick={onClearDrawings} title="Remove every drawing on this market" aria-label="Remove all drawings">
+          <Icon name="trash" />
         </button>
       </div>
-      <StyleMenu style={chartStyle} onChange={onChartStyle} />
-      <span className="muted small">Click a drawing to recolour or delete it</span>
-    </div>
+    </nav>
   );
 }
 
@@ -204,8 +219,8 @@ function ColorPick({ value, onChange, title }: { value: string; onChange: (c: st
   }, []);
   return (
     <div className="color-pick" ref={ref}>
-      <button title={title} aria-label={title} onClick={() => setOpen((o) => !o)}>
-        <span className="sw" style={{ background: value }} /> ▾
+      <button className="rail-btn" title={title} aria-label={title} onClick={() => setOpen((o) => !o)}>
+        <span className="sw big" style={{ background: value }} />
       </button>
       {open && (
         <div className="menu swatches">
@@ -228,14 +243,7 @@ function ColorPick({ value, onChange, title }: { value: string; onChange: (c: st
   );
 }
 
-function StyleMenu({ style, onChange }: { style: ChartStyle; onChange: (s: ChartStyle) => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, []);
+export function StyleMenu({ style, onChange }: { style: ChartStyle; onChange: (s: ChartStyle) => void }) {
   const set = (patch: Partial<ChartStyle>) => onChange({ ...style, ...patch });
   const color = (label: string, key: keyof ChartStyle) => (
     <label className="style-row">
@@ -244,10 +252,8 @@ function StyleMenu({ style, onChange }: { style: ChartStyle; onChange: (s: Chart
     </label>
   );
   return (
-    <div className="ind-menu" ref={ref}>
-      <button onClick={() => setOpen((o) => !o)}>Chart style ▾</button>
-      {open && (
-        <div className="menu style-menu">
+    <Popover title="Chart style" label={<><Icon name="style" /> <span className="tb-text">Style</span></>}>
+        <div className="menu-body style-menu">
           <label className="style-row">
             <span>Type</span>
             <select value={style.type} onChange={(e) => set({ type: e.target.value as CandleStyle })}>
@@ -280,7 +286,6 @@ function StyleMenu({ style, onChange }: { style: ChartStyle; onChange: (s: Chart
             ))}
           </div>
         </div>
-      )}
-    </div>
+    </Popover>
   );
 }
