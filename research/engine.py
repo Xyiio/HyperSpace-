@@ -210,6 +210,7 @@ class Params:
     require_bias: bool = False   # legacy filter: HTF structure must agree
     require_bias2: bool = False  # legacy filter: the HTF's own HTF must agree too
     w_big: float = 0.6           # weight of the bigger HTF in the aligned trend score
+    min_rvol_sweep: float = 0.0  # stop-run confirmation: sweep-bar volume >= this x 20-bar average (0 = off)
     min_trend: float = 0.0       # minimum aligned HTF trend strength (-100..100); -999 = off
     require_pd: bool = False     # require HTF premium/discount alignment
     require_kz: bool = False     # intraday: only arm setups inside London / NY AM
@@ -311,6 +312,10 @@ def score_setup(f: dict, use_kz: bool) -> int:
 def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | None = None,
         sig_log: list | None = None):
     o, h, l, c, t = (df[k].values.astype(float) for k in "ohlct")
+    v = df.v.values.astype(float)
+    # relative volume vs the previous 20 bars (= volume / ta.sma(volume, 20)[1])
+    vma = pd.Series(v).rolling(20).mean().shift(1).values
+    rvol = np.where(vma > 0, v / np.where(vma > 0, vma, 1), np.nan)
     t = df.t.values
     N = len(c)
     a = atr(h, l, c, 14)
@@ -424,7 +429,7 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
                 continue
             if p.require_kz and use_kz and killzone(t[i]) not in ("london", "nyam"):
                 continue
-            setup[side] = dict(bar=i, ext=l[i] if side == 1 else h[i], lvl=deepest,
+            setup[side] = dict(bar=i, rvol=rvol[i], ext=l[i] if side == 1 else h[i], lvl=deepest,
                                mss=mss_lvl, ext_sweep=ext_taken, kz=killzone(t[i]),
                                mss_bar=-1)
 
@@ -496,6 +501,8 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
                 strong_disp=s["disp"] >= 2.0,
                 kz=s["kz"],
                 ote=ote,
+                rvol_sweep=s["rvol"],                                  # stops filled on the sweep bar?
+                rvol_leg=float(np.nanmax(np.r_[rvol[s["bar"]: i + 1], -1.0])),  # biggest volume in sweep->MSS leg (-1 = no data)
             )
             sc = score_setup(f, use_kz)
             if p.require_bias and not f["bias_ok"]:
@@ -504,6 +511,9 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
                 continue
             if p.min_trend > -999 and (f["trend_al"] < p.min_trend or f["trend_al"] == 0):
                 continue
+            if not (f["rvol_sweep"] >= p.min_rvol_sweep):   # NaN (no volume history) fails when enabled
+                if p.min_rvol_sweep > 0:
+                    continue
             if p.require_pd and not f["pd_ok"]:
                 continue
             if sc < p.min_score:
@@ -523,6 +533,7 @@ def run(df: pd.DataFrame, hdf: pd.DataFrame, p: Params, hdf2: pd.DataFrame | Non
             tp1, tp2 = tps
             if sig_log is not None:  # every qualified setup, independent of open positions
                 sig_log.append(dict(side=side, sig_bar=i, entry=entry, stop=stop, tp1=tp1,
+                                    rvol_sweep=f["rvol_sweep"], rvol_leg=f["rvol_leg"],
                                     trend=f["trend_al"]))
             if order is not None or pos is not None:
                 continue

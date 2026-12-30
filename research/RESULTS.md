@@ -193,6 +193,31 @@ What this says:
    swept is mostly noise. The model cannot tell a real institutional stop run
    from an ordinary wick using price alone.
 
+## Stop-run confirmation with volume (rejected)
+
+The idea: if a sweep really hits resting stops, those stops execute as market
+orders, so the sweep candle should show a volume spike. Each default trade was
+tagged with its sweep-candle volume relative to the previous 20 bars.
+
+| Sweep-candle volume | IS n | IS R | OOS n | OOS R |
+|---|---|---|---|---|
+| < 1× average | 256 | +0.25 | 162 | +0.47 |
+| 1–1.5× | 72 | −0.05 | 64 | +0.45 |
+| 1.5–2× | 51 | +0.47 | 42 | +0.37 |
+| 2–3× | 45 | −0.27 | 37 | +0.73 |
+| > 3× | 69 | −0.29 | 53 | +0.31 |
+
+Requiring a spike (≥ 2×) made in-sample results **worse** (−0.28R vs +0.22R)
+and changed nothing out-of-sample. A big-volume push through a level is often
+real initiative flow (a breakout), not a stop run that reverses. The filter
+stays in the engine as `min_rvol_sweep` (off) and is not in the Pine script.
+
+**Open interest and liquidations, the direct evidence of forced exits, could
+not be tested.** Hyperliquid's public API serves only current open interest,
+and no historical liquidation feed was reachable. Per-minute history exists in
+Hyperliquid's requester-pays S3 archive (`asset_ctxs`), which needs an AWS
+account.
+
 ## Results with the defaults (HTF trend filter + liquidity-anchored 5R target, R per trade, net of costs)
 
 ```
