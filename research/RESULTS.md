@@ -1,17 +1,18 @@
 # Backtest results: HyperSpace ICT Confluence Engine
 
 **Bottom line:** the ICT sweep → MSS → FVG setup on its own has no edge after
-fees. Two additions grounded in the framework improve it:
+fees. Three additions grounded in the framework improve it:
 
 1. **HTF trend grading:** trade only with the weighted higher-timeframe trend,
    with the bigger HTF weighted 60%.
-2. **Resting-liquidity exits:** the target is the nearest opposing buy-side or
-   sell-side liquidity pool at least 2R away, not a fixed multiple. A setup with
-   no pool in range is skipped.
+2. **Bigger targets:** about 5R, anchored to a resting-liquidity pool when one
+   sits between 4.5R and 5.5R. The setups' edge shows up in the larger moves.
+3. Stop beyond the sweep, limit entry at the FVG (unchanged).
 
-Default result: **+0.18R per trade out-of-sample (90% CI +0.00 … +0.36)** and
-+0.05R in-sample, over 706 trades. It is positive in both halves but modest,
-and it depends on the market regime (see Caveats).
+Default result: **+0.47R per trade out-of-sample (90% CI +0.25 … +0.70)** and
++0.10R in-sample, over 864 trades, with a win rate of about 20–25%. The
+out-of-sample figure is driven mostly by **shorts during the 2026 crypto
+downtrend** (shorts +0.87R, longs −0.71R). Read the Caveats before trusting it.
 
 ## Method
 
@@ -122,6 +123,35 @@ What this shows:
 * **Scale-out** lifts the win rate from about 30% to about 39% (easier to
   execute and to sit through) for similar expectancy.
 
+### Bigger targets (current default)
+
+The excursion analysis below showed the setups only beat random entries on
+moves of 4R or more, so the nearest-pool exit (about 3R) was cutting the
+winners short. Farther targets, chosen on **in-sample data only**:
+
+| Exit | IS R | OOS R (90% CI) | Win rate IS / OOS | Long / short (all) |
+|---|---|---|---|---|
+| Nearest pool ≥ 2R (previous default) | +0.047 | +0.177 [−0.00, +0.36] | 29% / 32% | −0.31 / +0.28 |
+| Nearest pool ≥ 4R | −0.097 | +0.340 [+0.06, +0.63] | 16% / 23% | −0.44 / +0.33 |
+| Strong pool ≥ 4R | −0.115 | +0.545 [+0.20, +0.90] | 14% / 23% | −0.51 / +0.48 |
+| Scale: ½ at pool ≥ 2R, runner to strong pool ≥ 4R | −0.011 | +0.240 [+0.04, +0.45] | 27% / 30% | −0.39 / +0.31 |
+| Fixed 4R | +0.079 | +0.338 [+0.15, +0.53] | 23% / 28% | −0.26 / +0.38 |
+| Fixed 5R | +0.109 | +0.466 [+0.25, +0.70] | 20% / 25% | −0.33 / +0.51 |
+| Fixed 6R | +0.113 | +0.635 [+0.38, +0.89] | 17% / 24% | −0.26 / +0.58 |
+| **Anchored: pool in 4.5–5.5R, else 5R (default)** | **+0.103** | **+0.468 [+0.25, +0.70]** | **20% / 25%** | **−0.33 / +0.50** |
+
+* In-sample expectancy is **flat from 5R to 7R** (+0.10 to +0.11): a plateau,
+  not a sharp peak. 5R sits in the middle and matches the excursion curve. 6R
+  looked better out-of-sample, but choosing on that would be peeking.
+* **Targeting the first pool ≥ 4R was worse than a fixed distance.** That pool
+  is often much farther (5.8–6.5R on average), so the win rate collapses.
+* **Anchoring to a pool within 4.5–5.5R neither helped nor hurt.** It is the
+  default because it puts the exit on real resting liquidity when one is
+  available, at no measurable cost.
+* **Bigger targets amplify the regime.** Shorts went from +0.28R to +0.50R per
+  trade, while longs stayed negative.
+
+
 ## Does the liquidity grab itself carry the edge? (`research/excursion.py`)
 
 To separate "the setup has edge" from "the exit leaves edge behind", every
@@ -163,36 +193,36 @@ What this says:
    swept is mostly noise. The model cannot tell a real institutional stop run
    from an ordinary wick using price alone.
 
-## Results with the defaults (HTF trend filter + nearest-pool target, R per trade, net of costs)
+## Results with the defaults (HTF trend filter + liquidity-anchored 5R target, R per trade, net of costs)
 
 ```
 group seg   n   win    exp    pf     tot    mdd
-   5m  IS 121 0.322  0.125 1.158  15.065 18.736
-   5m OOS  82 0.427  0.621 1.989  50.934  6.425
-  15m  IS 100 0.230 -0.227 0.726 -22.710 35.087
-  15m OOS  71 0.296  0.063 1.084   4.460 11.926
-   1h  IS 114 0.272  0.044 1.058   5.009 16.658
-   1h OOS  70 0.271 -0.042 0.944  -2.951 11.053
-   4h  IS  66 0.333  0.348 1.516  22.971 10.112
-   4h OOS  58 0.293  0.068 1.094   3.922 16.051
-   1d  IS   9 0.222 -0.129 0.835  -1.162  4.015
-   1d OOS  15 0.200 -0.271 0.663  -4.066  8.906
-  ALL OOS 296 0.321  0.177 1.248  52.297 19.692
-  ALL  IS 410 0.285  0.047 1.061  19.174 40.573
+   5m  IS 132 0.212  0.133 1.147  17.512 22.890
+   5m OOS 104 0.365  1.103 2.597 114.717  8.397
+  15m  IS 138 0.145 -0.204 0.777 -28.187 49.799
+  15m OOS  83 0.265  0.524 1.671  43.486 15.430
+   1h  IS 127 0.197  0.126 1.152  16.011 20.125
+   1h OOS  79 0.165 -0.048 0.945  -3.774 20.474
+   4h  IS  89 0.258  0.537 1.717  47.820  8.096
+   4h OOS  71 0.225  0.334 1.425  23.720 18.382
+   1d  IS  19 0.158 -0.057 0.933  -1.079  9.058
+   1d OOS  22 0.091 -0.461 0.495 -10.147 20.107
+  ALL OOS 359 0.253  0.468 1.598 168.004 22.686
+  ALL  IS 505 0.196  0.103 1.120  52.078 63.751
 
 bootstrap 90% CI of expectancy (R per trade, net of costs)
-5m   IS  n= 121 exp=+0.125  CI[-0.170,+0.423]  P(>0)=0.76
-5m   OOS n=  82 exp=+0.621  CI[+0.244,+1.022]  P(>0)=1.00
-15m  IS  n= 100 exp=-0.227  CI[-0.493,+0.036]  P(>0)=0.08
-15m  OOS n=  71 exp=+0.063  CI[-0.281,+0.438]  P(>0)=0.60
-1h   IS  n= 114 exp=+0.044  CI[-0.236,+0.334]  P(>0)=0.59
-1h   OOS n=  70 exp=-0.042  CI[-0.380,+0.297]  P(>0)=0.42
-4h   IS  n=  66 exp=+0.348  CI[-0.057,+0.759]  P(>0)=0.92
-4h   OOS n=  58 exp=+0.068  CI[-0.303,+0.457]  P(>0)=0.61
-1d   IS  n=   9 exp=-0.129  CI[-1.004,+0.864]  P(>0)=0.33
-1d   OOS n=  15 exp=-0.271  CI[-0.801,+0.416]  P(>0)=0.23
-ALL  IS  n= 410 exp=+0.047  CI[-0.104,+0.201]  P(>0)=0.69
-ALL  OOS n= 296 exp=+0.177  CI[+0.000,+0.356]  P(>0)=0.95
+5m   IS  n= 132 exp=+0.133  CI[-0.211,+0.489]  P(>0)=0.73
+5m   OOS n= 104 exp=+1.103  CI[+0.639,+1.564]  P(>0)=1.00
+15m  IS  n= 138 exp=-0.204  CI[-0.475,+0.100]  P(>0)=0.14
+15m  OOS n=  83 exp=+0.524  CI[+0.030,+1.021]  P(>0)=0.97
+1h   IS  n= 127 exp=+0.126  CI[-0.205,+0.457]  P(>0)=0.69
+1h   OOS n=  79 exp=-0.048  CI[-0.431,+0.401]  P(>0)=0.43
+4h   IS  n=  89 exp=+0.537  CI[+0.070,+1.000]  P(>0)=0.97
+4h   OOS n=  71 exp=+0.334  CI[-0.165,+0.838]  P(>0)=0.85
+1d   IS  n=  19 exp=-0.057  CI[-0.689,+0.890]  P(>0)=0.36
+1d   OOS n=  22 exp=-0.461  CI[-1.005,+0.085]  P(>0)=0.13
+ALL  IS  n= 505 exp=+0.103  CI[-0.066,+0.281]  P(>0)=0.83
+ALL  OOS n= 359 exp=+0.468  CI[+0.240,+0.684]  P(>0)=1.00
 ```
 
 | Comparison (all data) | Trades | Exp. R | Win rate |
@@ -200,28 +230,34 @@ ALL  OOS n= 296 exp=+0.177  CI[+0.000,+0.356]  P(>0)=0.95
 | Raw ICT model, fixed 3R, no trend filter | 1764 | −0.014 | 26.1% |
 | Old: both HTF biases agree, fixed 3R | 436 | +0.060 | 28.0% |
 | Weighted HTF trend > 0, fixed 3R | 872 | +0.101 | 29.0% |
-| **Weighted HTF trend > 0, nearest liquidity pool ≥ 2R (default)** | **706** | **+0.101** | **30.0%** |
-| Default, before costs | 706 | +0.166 | – |
+| Weighted HTF trend > 0, nearest pool ≥ 2R | 706 | +0.101 | 30.0% |
+| **Weighted HTF trend > 0, liquidity-anchored 5R (default)** | **864** | **+0.253** | **22.0%** |
+| Default, before costs | 864 | +0.314 | – |
 
 The trend-grading tables above were measured with the fixed 3R exit.
 
 ## Caveats
 
-1. **The market regime still dominates.** Most of the sample is a crypto
-   downtrend. With the defaults, shorts made +0.18R IS and +0.41R OOS. Longs lost
-   (−0.22R and −0.46R) even when the HTF trend was bullish. Expect the long side to need a
-   real bull market. Check the on-chart scorecard per symbol.
-2. **Results by timeframe don't hold up across periods** (4h: +0.52 IS → 0.00
-   OOS; 5m: +0.07 → +0.53). No single timeframe is proven best.
-3. **Repeated looks at the out-of-sample data.** This is the fourth design pass
+1. **The market regime dominates, and bigger targets amplify it.** Most of
+   the sample is a crypto downtrend. With the defaults, shorts made +0.21R IS
+   and +0.87R OOS. Longs made −0.12R IS and **−0.71R OOS**, even when the HTF
+   trend was bullish. The OOS headline is largely shorts riding the late-2026
+   crash. In a choppy or bullish market, expect far less.
+2. **Low win rate, long losing streaks.** About 1 trade in 4–5 wins. The
+   longest losing streak in the test was **26 trades in a row**. At 1% risk
+   that is a −26% drawdown before the next winner, so 0.25–0.5% risk per
+   trade is more realistic.
+3. **Results by timeframe don't hold up across periods.** 15m went from −0.20R
+   IS to +0.52R OOS, and 1h from +0.13R to −0.05R. 1D is negative but has only
+   about 40 trades. No single timeframe is proven best.
+4. **Repeated looks at the out-of-sample data.** This is the fifth design pass
    evaluated on the same OOS window, so treat the OOS figure as optimistic.
    The cleanest test is to run it forward (paper trade) or on markets not
    tested here (FX, index futures).
-4. **Small samples on low timeframes:** Hyperliquid serves only 5,000 candles
+5. **Small samples on low timeframes:** Hyperliquid serves only 5,000 candles
    (5m ≈ 17 days).
-5. **Win rate around 29% at 3R:** expect losing streaks of 8–12 trades.
 6. **The Pine script has not been compiled in TradingView from this
    environment.** It mirrors the Python engine; the broker emulator may resolve a
    bar that touches both stop and target differently.
 
-Reproduce: `python3 research/fetch_data.py && cd research && python3 report.py`
+Reproduce: `python3 research/fetch_data.py && cd research && python3 report.py && python3 excursion.py`

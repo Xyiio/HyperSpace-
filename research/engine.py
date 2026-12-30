@@ -197,11 +197,13 @@ class Params:
     min_fvg_atr: float = 0.10    # FVG must be at least this * ATR tall
     entry_mode: str = "edge"     # 'ce' (50% of FVG) or 'edge' (first touch)
     stop_buf_atr: float = 0.10
-    rr: float = 3.0              # only used by target_mode="fixed"
-    target_mode: str = "nearest" # fixed | nearest | strong | scale  (liquidity targets)
-    min_rr: float = 2.0          # a liquidity target closer than this (in R) is not worth it
-    max_rr: float = 8.0          # ignore pools further than this
+    rr: float = 5.0              # fixed target, and the fallback of target_mode="anchored"
+    target_mode: str = "anchored" # fixed | nearest | strong | scale | anchored
+    min_rr: float = 4.5          # liquidity target window: closest pool allowed (in R)
+    max_rr: float = 5.5          # liquidity target window: farthest pool allowed (in R)
     tp1_min_rr: float = 1.0      # scale mode: first partial needs at least this
+    runner_strength: int = 2     # scale mode: min pool strength for the runner target
+    single_min_rr: float = -1.0  # scale mode: if no runner pool, trade tp1 alone when >= this (-1 = use min_rr)
     eq_tol_atr: float = 0.25     # swings within this * ATR count as equal highs/lows
     min_risk_atr: float = 0.30
     max_risk_atr: float = 4.0
@@ -269,6 +271,10 @@ def pick_targets(p, side, entry, risk, pools):
     if p.target_mode == "fixed":
         return entry + side * p.rr * risk, float("nan")
     ok = [(x, st) for x, st in pools if rr(x) <= p.max_rr]
+    if p.target_mode == "anchored":
+        # nearest pool inside [min_rr, max_rr] if there is one, otherwise a fixed rr multiple
+        c = [x for x, st in pools if p.min_rr <= rr(x) <= p.max_rr]
+        return (c[0] if c else entry + side * p.rr * risk), float("nan")
     if p.target_mode == "nearest":
         c = [x for x, st in ok if rr(x) >= p.min_rr]
         return (c[0], float("nan")) if c else None
@@ -280,10 +286,11 @@ def pick_targets(p, side, entry, risk, pools):
         if not c1:
             return None
         tp1 = c1[0]
-        c2 = [x for x, st in ok if st >= 2 and rr(x) >= max(p.min_rr, rr(tp1)) and x != tp1]
+        c2 = [x for x, st in ok if st >= p.runner_strength and rr(x) >= max(p.min_rr, rr(tp1)) and x != tp1]
         if c2:
             return tp1, c2[0]
-        return (tp1, float("nan")) if rr(tp1) >= p.min_rr else None
+        single = p.min_rr if p.single_min_rr < 0 else p.single_min_rr
+        return (tp1, float("nan")) if rr(tp1) >= single else None
     raise ValueError(p.target_mode)
 
 

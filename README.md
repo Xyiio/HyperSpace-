@@ -10,9 +10,9 @@ into objective, non-repainting rules, and adapt to whatever timeframe you chart.
 
 **Model:** weighted HTF trend strength (the bigger timeframe counts more) →
 liquidity sweep with rejection → market-structure shift with displacement →
-limit entry at the FVG → stop beyond the sweep → **target at the nearest
-opposing resting-liquidity pool** (buy-side above for longs, sell-side below
-for shorts) at least 2R away. Setups are graded
+limit entry at the FVG → stop beyond the sweep → **target about 5R, anchored to
+the opposing resting-liquidity pool** (buy-side above for longs, sell-side below
+for shorts) when one sits between 4.5R and 5.5R. Setups are graded
 **A** (with the HTF trend) or **C** (counter-trend, dropped by default).
 
 | File | What it is |
@@ -41,9 +41,9 @@ for shorts) at least 2R away. Setups are graded
 
 ### Honest performance summary
 
-Out-of-sample across 36 Hyperliquid perps and 5 timeframes, the defaults
-(weighted HTF trend filter + nearest-liquidity target) made **+0.18R per trade
-net (90% CI +0.00…+0.36)**, about a 32% win rate. In-sample they made +0.05R.
-The raw ICT model loses slightly after fees. The edge is modest and depends on
-the market regime: shorts carried the downtrend sample, and longs lost. Details
-and caveats are in `research/RESULTS.md`.
+Out-of-sample across 36 Hyperliquid perps and 5 timeframes, the defaults made
+**+0.47R per trade net (90% CI +0.25…+0.70)** and +0.10R in-sample, with a win
+rate of about 20–25%. The out-of-sample result comes mostly from shorts during
+the 2026 downtrend; longs lost. The longest losing streak was 26 trades, so
+keep risk per trade small (0.25–0.5%). Details and caveats are in
+`research/RESULTS.md`.

@@ -7,12 +7,15 @@ dispMult   = input.float(1.6, "Displacement: min body (x ATR)", minval = 0.1, st
 minFvgAtr  = input.float(0.10, "Min FVG size (x ATR)", minval = 0.0, step = 0.05, group = GE)
 entryMode  = input.string("FVG edge (first touch)", "Entry", options = ["FVG edge (first touch)", "FVG CE (50%)"], group = GE)
 GL = "Targets (resting liquidity)"
-targetMode = input.string("Liquidity: nearest pool", "Target", options = ["Liquidity: nearest pool", "Liquidity: strong pool", "Liquidity: scale out", "Fixed R"], group = GL, tooltip = "Liquidity targets aim at the opposing resting orders: buy-side liquidity (stops above swing highs) for longs, sell-side liquidity (stops below swing lows) for shorts. Pools = unswept swings, equal highs/lows (merged, stronger) and HTF levels (previous HTF bar high/low, HTF range high/low, bigger-HTF levels). Nearest pool: first pool at least Min R away. Strong pool: first equal-highs/lows or HTF pool. Scale out: half at the first pool, stop to breakeven, rest at the next strong pool. A setup with no pool in range is skipped.")
+targetMode = input.string("Liquidity-anchored R", "Target", options = ["Liquidity-anchored R", "Liquidity: nearest pool", "Liquidity: strong pool", "Liquidity: scale out", "Fixed R"], group = GL, tooltip = "Liquidity-anchored R (default): aim at the nearest resting-liquidity pool between Anchor min and Anchor max R; if there is none, use the Fixed R target. In the backtest about 5R was the best distance and anchoring to a pool did not cost anything. Other liquidity targets aim at the opposing resting orders: buy-side liquidity (stops above swing highs) for longs, sell-side liquidity (stops below swing lows) for shorts. Pools = unswept swings, equal highs/lows (merged, stronger) and HTF levels (previous HTF bar high/low, HTF range high/low, bigger-HTF levels). Nearest pool: first pool at least Min R away. Strong pool: first equal-highs/lows or HTF pool. Scale out: half at the first pool, stop to breakeven, rest at the next strong pool. A setup with no pool in range is skipped.")
 minRR      = input.float(2.0, "Min R to a liquidity target", minval = 0.5, step = 0.25, group = GL)
 maxRR      = input.float(8.0, "Ignore pools beyond (R)", minval = 1.0, step = 0.5, group = GL)
 tp1MinRR   = input.float(1.0, "Scale out: min R for first partial", minval = 0.25, step = 0.25, group = GL)
 eqTolAtr   = input.float(0.25, "Equal highs/lows tolerance (x ATR)", minval = 0.0, step = 0.05, group = GL)
-rr         = input.float(3.0, "Fixed R target", minval = 0.5, step = 0.25, group = GL)
+rr         = input.float(5.0, "Fixed R target (also anchored fallback)", minval = 0.5, step = 0.25, group = GL)
+anchorLo   = input.float(4.5, "Anchor: min R", minval = 0.5, step = 0.25, group = GL)
+anchorHi   = input.float(5.5, "Anchor: max R", minval = 0.5, step = 0.25, group = GL)
+runnerStr  = input.int(2, "Scale out: runner pool min strength", minval = 1, maxval = 5, group = GL, tooltip = "1 = any pool, 2 = equal highs/lows or HTF level, 3 = HTF range / bigger-HTF level")
 stopBufAtr = input.float(0.10, "Stop buffer beyond sweep (x ATR)", minval = 0.0, step = 0.05, group = GE)
 minRiskAtr = input.float(0.30, "Min risk (x ATR)", minval = 0.0, step = 0.05, group = GE)
 maxRiskAtr = input.float(4.0, "Max risk (x ATR)", minval = 0.5, step = 0.25, group = GE)
@@ -421,6 +424,13 @@ f_pick(int side, float entry, float risk, float[] cPx, int[] cSt) =>
     float tp2 = na
     if targetMode == "Fixed R"
         tp1 := entry + side * rr * risk
+    else if targetMode == "Liquidity-anchored R"
+        for x in cPx
+            r = side * (x - entry) / risk
+            if na(tp1) and r >= anchorLo and r <= anchorHi
+                tp1 := x
+        if na(tp1)
+            tp1 := entry + side * rr * risk
     else
         for [j, x] in cPx
             r = side * (x - entry) / risk
@@ -436,7 +446,7 @@ f_pick(int side, float entry, float risk, float[] cPx, int[] cSt) =>
                     if na(tp1)
                         if r >= tp1MinRR
                             tp1 := x
-                    else if na(tp2) and sx >= 2 and r >= math.max(minRR, side * (tp1 - entry) / risk)
+                    else if na(tp2) and sx >= runnerStr and r >= math.max(minRR, side * (tp1 - entry) / risk)
                         tp2 := x
         if targetMode == "Liquidity: scale out" and not na(tp1) and na(tp2) and side * (tp1 - entry) / risk < minRR
             tp1 := na
