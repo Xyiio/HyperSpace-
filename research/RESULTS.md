@@ -256,7 +256,7 @@ ALL  OOS n= 359 exp=+0.468  CI[+0.240,+0.684]  P(>0)=1.00
 | Old: both HTF biases agree, fixed 3R | 436 | +0.060 | 28.0% |
 | Weighted HTF trend > 0, fixed 3R | 872 | +0.101 | 29.0% |
 | Weighted HTF trend > 0, nearest pool ≥ 2R | 706 | +0.101 | 30.0% |
-| **Weighted HTF trend > 0, liquidity-anchored 5R (default)** | **864** | **+0.253** | **22.0%** |
+| **Weighted HTF trend > 0, liquidity-anchored 5R (default)** | **864** | **+0.255** | **22.0%** |
 | Default, before costs | 864 | +0.314 | – |
 
 The trend-grading tables above were measured with the fixed 3R exit.
